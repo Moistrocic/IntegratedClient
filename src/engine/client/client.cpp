@@ -126,7 +126,6 @@ CClient::CClient() :
 	mem_zero(m_aapSnapshots, sizeof(m_aapSnapshots));
 	for(auto &SnapshotStorage : m_aSnapshotStorage)
 		SnapshotStorage.Init();
-	mem_zero(m_aDemorecSnapshotHolders, sizeof(m_aDemorecSnapshotHolders));
 	m_CurrentServerInfo = {};
 	mem_zero(&m_Checksum, sizeof(m_Checksum));
 	for(auto &GameTime : m_aGameTime)
@@ -196,7 +195,7 @@ int CClient::SendMsg(int Conn, CMsgPacker *pMsg, int Flags)
 {
 	CNetChunk Packet;
 
-	if(State() == IClient::STATE_OFFLINE)
+	if(m_RenderingReplayScene || State() == IClient::STATE_OFFLINE)
 		return 0;
 
 	// repack message (inefficient)
@@ -803,6 +802,7 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 
 void CClient::DisconnectWithReason(const char *pReason)
 {
+	StopInGameDemo();
 	if(pReason != nullptr && pReason[0] == '\0')
 		pReason = nullptr;
 
@@ -869,12 +869,12 @@ void CClient::Disconnect()
 
 bool CClient::DummyConnected() const
 {
-	return m_DummyConnected;
+	return !m_RenderingReplayScene && m_DummyConnected;
 }
 
 bool CClient::DummyConnecting() const
 {
-	return m_DummyConnecting;
+	return !m_RenderingReplayScene && m_DummyConnecting;
 }
 
 bool CClient::DummyConnectingDelayed() const
@@ -957,7 +957,7 @@ bool CClient::DummyAllowed() const
 
 const CServerInfo &CClient::ServerInfo() const
 {
-	return m_CurrentServerInfo;
+	return m_RenderingReplayScene ? m_ReplayServerInfo : m_CurrentServerInfo;
 }
 
 void CClient::ServerInfoRequest()
@@ -982,10 +982,18 @@ void CClient::LoadDebugFont()
 
 // ---
 
-IClient::CSnapItem CClient::SnapGetItem(int SnapId, int Index) const
+const CSnapshot *CClient::GameSnapshot(int SnapId) const
 {
 	dbg_assert(SnapId >= 0 && SnapId < NUM_SNAPSHOT_TYPES, "invalid SnapId");
-	const CSnapshot *pSnapshot = m_aapSnapshots[g_Config.m_ClDummy][SnapId]->m_pAltSnap;
+	if(UsesDemoState(g_Config.m_ClDummy))
+		return m_apDemoSnapshots[SnapId]->AsSnapshot();
+	const auto *pHolder = m_aapSnapshots[g_Config.m_ClDummy][SnapId];
+	return pHolder ? pHolder->m_pAltSnap : nullptr;
+}
+
+IClient::CSnapItem CClient::SnapGetItem(int SnapId, int Index) const
+{
+	const CSnapshot *pSnapshot = GameSnapshot(SnapId);
 	const CSnapshotItem *pSnapshotItem = pSnapshot->GetItem(Index);
 	CSnapItem Item;
 	Item.m_Type = pSnapshot->GetItemType(Index);
@@ -997,18 +1005,14 @@ IClient::CSnapItem CClient::SnapGetItem(int SnapId, int Index) const
 
 const void *CClient::SnapFindItem(int SnapId, int Type, int Id) const
 {
-	if(!m_aapSnapshots[g_Config.m_ClDummy][SnapId])
-		return nullptr;
-
-	return m_aapSnapshots[g_Config.m_ClDummy][SnapId]->m_pAltSnap->FindItem(Type, Id);
+	const CSnapshot *pSnapshot = GameSnapshot(SnapId);
+	return pSnapshot ? pSnapshot->FindItem(Type, Id) : nullptr;
 }
 
 int CClient::SnapNumItems(int SnapId) const
 {
-	dbg_assert(SnapId >= 0 && SnapId < NUM_SNAPSHOT_TYPES, "invalid SnapId");
-	if(!m_aapSnapshots[g_Config.m_ClDummy][SnapId])
-		return 0;
-	return m_aapSnapshots[g_Config.m_ClDummy][SnapId]->m_pAltSnap->NumItems();
+	const CSnapshot *pSnapshot = GameSnapshot(SnapId);
+	return pSnapshot ? pSnapshot->NumItems() : 0;
 }
 
 void CClient::SnapSetStaticsize(int ItemType, int Size)
@@ -1043,7 +1047,7 @@ void CClient::RenderDebug()
 	Graphics()->MapScreenToSize(Graphics()->ScreenWidth(), Graphics()->ScreenHeight());
 	Graphics()->QuadsBegin();
 
-	str_format(aBuffer, sizeof(aBuffer), "Game/predicted tick: %d/%d", m_aCurGameTick[g_Config.m_ClDummy], m_aPredTick[g_Config.m_ClDummy]);
+	str_format(aBuffer, sizeof(aBuffer), "Game/predicted tick: %d/%d", GameTick(g_Config.m_ClDummy), m_aPredTick[g_Config.m_ClDummy]);
 	Graphics()->QuadsText(2, 2, FontSize, aBuffer);
 
 	str_format(aBuffer, sizeof(aBuffer), "Prediction time: %d ms", GetPredictionTime());
@@ -1108,11 +1112,12 @@ void CClient::RenderDebug()
 				Row++;
 			}
 		}
+		const CSnapshot *pSnapshot = GameSnapshot(SNAP_CURRENT);
 		for(int i = CSnapshot::MAX_TYPE; i > (CSnapshot::MAX_TYPE - 64); i--)
 		{
-			if(SnapshotDelta()->GetDataRate(i) && m_aapSnapshots[g_Config.m_ClDummy][IClient::SNAP_CURRENT])
+			if(SnapshotDelta()->GetDataRate(i) && pSnapshot)
 			{
-				const int Type = m_aapSnapshots[g_Config.m_ClDummy][IClient::SNAP_CURRENT]->m_pAltSnap->GetExternalItemType(i);
+				const int Type = pSnapshot->GetExternalItemType(i);
 				if(Type == UUID_INVALID)
 				{
 					str_format(
@@ -1280,9 +1285,52 @@ const char *CClient::ErrorString() const
 	return m_aNetClient[CONN_MAIN].ErrorString();
 }
 
+CClient::CReplaySceneScope::CReplaySceneScope(CClient &Client, bool Replay) :
+	m_Client(Client),
+	m_PreviousDummy(g_Config.m_ClDummy),
+	m_PreviousLiveDummy(Client.m_ReplayLiveDummy),
+	m_PreviousReplayScene(std::exchange(Client.m_RenderingReplayScene, Replay))
+{
+	if(m_PreviousReplayScene == Replay)
+		return;
+	if(Replay)
+	{
+		// The replay has one input and snapshot stream. Live code retains its selected tee.
+		m_Client.m_ReplayLiveDummy = m_PreviousDummy;
+		g_Config.m_ClDummy = CONN_MAIN;
+	}
+	else
+		g_Config.m_ClDummy = m_Client.m_ReplayLiveDummy;
+}
+
+CClient::CReplaySceneScope::~CReplaySceneScope()
+{
+	g_Config.m_ClDummy = m_PreviousDummy;
+	m_Client.m_ReplayLiveDummy = m_PreviousLiveDummy;
+	m_Client.m_RenderingReplayScene = m_PreviousReplayScene;
+}
+
 void CClient::Render()
 {
-	if(m_EditorActive)
+	if(m_ReplaySceneActive)
+	{
+		{
+			const CReplaySceneScope Replay(*this);
+#if defined(CONF_VIDEORECORDER)
+			// In-game network updates can run more often than rendered video frames.
+			if(m_ReplayVideoReturn && IVideo::Current())
+			{
+				AdvanceDemoVideoFrame();
+				m_DemoPlayer.Update();
+				UpdateDemoIntraTimers();
+			}
+#endif
+			m_pReplayScene->OnRender();
+		}
+		if(m_ReplaySceneCloseRequested)
+			StopInGameDemo();
+	}
+	else if(m_EditorActive)
 	{
 		m_pEditor->OnRender();
 	}
@@ -1303,7 +1351,7 @@ void CClient::Render()
 
 const char *CClient::LoadMap(const char *pName, const char *pFilename, const std::optional<SHA256_DIGEST> &WantedSha256, unsigned WantedCrc)
 {
-	static char s_aErrorMsg[128];
+	StopInGameDemo();
 
 	SetState(IClient::STATE_LOADING);
 	SetLoadingStateDetail(IClient::LOADING_STATE_DETAIL_LOADING_MAP);
@@ -1331,30 +1379,36 @@ const char *CClient::LoadMap(const char *pName, const char *pFilename, const std
 	m_SnapCrcErrors = 0;
 	GameClient()->InvalidateSnapshot();
 
-	if(!GameClient()->Map()->Load(pName, Storage(), pFilename, IStorage::TYPE_ALL))
+	return LoadMapFile(*GameClient()->Map(), pName, pFilename, WantedSha256, WantedCrc);
+}
+
+const char *CClient::LoadMapFile(IMap &Map, const char *pName, const char *pFilename, const std::optional<SHA256_DIGEST> &WantedSha256, unsigned WantedCrc)
+{
+	static char s_aErrorMsg[128];
+	if(!Map.Load(pName, Storage(), pFilename, IStorage::TYPE_ALL))
 	{
 		str_format(s_aErrorMsg, sizeof(s_aErrorMsg), "map '%s' not found", pFilename);
 		return s_aErrorMsg;
 	}
 
-	if(WantedSha256.has_value() && GameClient()->Map()->Sha256() != WantedSha256.value())
+	if(WantedSha256.has_value() && Map.Sha256() != WantedSha256.value())
 	{
 		char aWanted[SHA256_MAXSTRSIZE];
 		char aGot[SHA256_MAXSTRSIZE];
 		sha256_str(WantedSha256.value(), aWanted, sizeof(aWanted));
-		sha256_str(GameClient()->Map()->Sha256(), aGot, sizeof(aWanted));
+		sha256_str(Map.Sha256(), aGot, sizeof(aWanted));
 		str_format(s_aErrorMsg, sizeof(s_aErrorMsg), "map differs from the server. %s != %s", aGot, aWanted);
 		m_pConsole->Print(IConsole::OUTPUT_LEVEL_ADDINFO, "client", s_aErrorMsg);
-		GameClient()->Map()->Unload();
+		Map.Unload();
 		return s_aErrorMsg;
 	}
 
 	// Only check CRC if we don't have the secure SHA256.
-	if(!WantedSha256.has_value() && GameClient()->Map()->Crc() != WantedCrc)
+	if(!WantedSha256.has_value() && Map.Crc() != WantedCrc)
 	{
-		str_format(s_aErrorMsg, sizeof(s_aErrorMsg), "map differs from the server. %08x != %08x", GameClient()->Map()->Crc(), WantedCrc);
+		str_format(s_aErrorMsg, sizeof(s_aErrorMsg), "map differs from the server. %08x != %08x", Map.Crc(), WantedCrc);
 		m_pConsole->Print(IConsole::OUTPUT_LEVEL_ADDINFO, "client", s_aErrorMsg);
-		GameClient()->Map()->Unload();
+		Map.Unload();
 		return s_aErrorMsg;
 	}
 
@@ -1389,7 +1443,7 @@ static void FormatMapDownloadFilename(const char *pName, const std::optional<SHA
 	}
 }
 
-const char *CClient::LoadMapSearch(const char *pMapName, const std::optional<SHA256_DIGEST> &WantedSha256, int WantedCrc)
+const char *CClient::LoadMapSearch(const char *pMapName, const std::optional<SHA256_DIGEST> &WantedSha256, int WantedCrc, IMap *pReplayMap)
 {
 	char aBuf[512];
 	char aWanted[SHA256_MAXSTRSIZE + 16];
@@ -1403,15 +1457,19 @@ const char *CClient::LoadMapSearch(const char *pMapName, const std::optional<SHA
 	str_format(aBuf, sizeof(aBuf), "loading map, map=%s wanted %scrc=%08x", pMapName, aWanted, WantedCrc);
 	m_pConsole->Print(IConsole::OUTPUT_LEVEL_ADDINFO, "client", aBuf);
 
+	const auto TryLoadMap = [&]() {
+		return pReplayMap ? LoadMapFile(*pReplayMap, pMapName, aBuf, WantedSha256, WantedCrc) : LoadMap(pMapName, aBuf, WantedSha256, WantedCrc);
+	};
+
 	// try the normal maps folder
 	str_format(aBuf, sizeof(aBuf), "maps/%s.map", pMapName);
-	const char *pError = LoadMap(pMapName, aBuf, WantedSha256, WantedCrc);
+	const char *pError = TryLoadMap();
 	if(!pError)
 		return nullptr;
 
 	// try the downloaded maps
 	FormatMapDownloadFilename(pMapName, WantedSha256, WantedCrc, false, aBuf, sizeof(aBuf));
-	pError = LoadMap(pMapName, aBuf, WantedSha256, WantedCrc);
+	pError = TryLoadMap();
 	if(!pError)
 		return nullptr;
 
@@ -1419,7 +1477,7 @@ const char *CClient::LoadMapSearch(const char *pMapName, const std::optional<SHA
 	if(WantedSha256.has_value())
 	{
 		FormatMapDownloadFilename(pMapName, std::nullopt, WantedCrc, false, aBuf, sizeof(aBuf));
-		pError = LoadMap(pMapName, aBuf, WantedSha256, WantedCrc);
+		pError = TryLoadMap();
 		if(!pError)
 			return nullptr;
 	}
@@ -1429,7 +1487,7 @@ const char *CClient::LoadMapSearch(const char *pMapName, const std::optional<SHA
 	str_format(aFilename, sizeof(aFilename), "%s.map", pMapName);
 	if(Storage()->FindFile(aFilename, "maps", IStorage::TYPE_ALL, aBuf, sizeof(aBuf)))
 	{
-		pError = LoadMap(pMapName, aBuf, WantedSha256, WantedCrc);
+		pError = TryLoadMap();
 		if(!pError)
 			return nullptr;
 	}
@@ -2873,12 +2931,12 @@ void CClient::PumpNetwork()
 	}
 }
 
-void CClient::OnDemoPlayerSnapshot(void *pData, int Size)
+void CClient::OnDemoPlayerSnapshot(void *pData, int Size, int Tick)
 {
 	// update ticks, they could have changed
 	const CDemoPlayer::CPlaybackInfo *pInfo = m_DemoPlayer.Info();
-	m_aCurGameTick[0] = pInfo->m_Info.m_CurrentTick;
-	m_aPrevGameTick[0] = pInfo->m_PreviousTick;
+	m_DemoTime.m_CurrentTick = pInfo->m_Info.m_CurrentTick;
+	m_DemoTime.m_PreviousTick = pInfo->m_PreviousTick;
 
 	// create a verified and unpacked snapshot
 	CSnapshotBuffer AltSnapBuffer;
@@ -2904,11 +2962,10 @@ void CClient::OnDemoPlayerSnapshot(void *pData, int Size)
 	}
 
 	// handle snapshots after validation
-	std::swap(m_aapSnapshots[0][SNAP_PREV], m_aapSnapshots[0][SNAP_CURRENT]);
-	mem_copy(m_aapSnapshots[0][SNAP_CURRENT]->m_pSnap, pData, Size);
-	mem_copy(m_aapSnapshots[0][SNAP_CURRENT]->m_pAltSnap, &AltSnapBuffer, AltSnapSize);
+	std::swap(m_apDemoSnapshots[SNAP_PREV], m_apDemoSnapshots[SNAP_CURRENT]);
+	mem_copy(m_apDemoSnapshots[SNAP_CURRENT]->m_aData, &AltSnapBuffer, AltSnapSize);
 
-	GameClient()->OnNewSnapshot(false);
+	(m_RenderingReplayScene ? m_pReplayScene.get() : GameClient())->OnNewSnapshot(false);
 }
 
 void CClient::OnDemoPlayerMessage(void *pData, int Size)
@@ -2929,26 +2986,52 @@ void CClient::OnDemoPlayerMessage(void *pData, int Size)
 	}
 
 	if(!Sys)
-		GameClient()->OnMessage(Msg, &Unpacker, CONN_MAIN, false);
+		(m_RenderingReplayScene ? m_pReplayScene.get() : GameClient())->OnMessage(Msg, &Unpacker, CONN_MAIN, false);
 }
 
 void CClient::UpdateDemoIntraTimers()
 {
 	// update timers
 	const CDemoPlayer::CPlaybackInfo *pInfo = m_DemoPlayer.Info();
-	m_aCurGameTick[0] = pInfo->m_Info.m_CurrentTick;
-	m_aPrevGameTick[0] = pInfo->m_PreviousTick;
-	m_aGameIntraTick[0] = pInfo->m_IntraTick;
-	m_aGameTickTime[0] = pInfo->m_TickTime;
-	m_aGameIntraTickSincePrev[0] = pInfo->m_IntraTickSincePrev;
+	m_DemoTime = {pInfo->m_PreviousTick, pInfo->m_Info.m_CurrentTick, pInfo->m_IntraTick, pInfo->m_TickTime, pInfo->m_IntraTickSincePrev};
 }
 
 void CClient::Update()
 {
 	PumpNetwork();
 
+#if defined(CONF_VIDEORECORDER)
+	if(m_ReplayVideoReturn && (m_ReplayVideoStopRequested || !IVideo::Current()))
+	{
+		const bool Completed = m_DemoPlayer.ErrorMessage()[0] == '\0' &&
+				       (m_ReplayVideoStopRequested || !m_DemoPlayer.IsPlaying());
+		RestoreAfterInGameDemoVideo(Completed);
+	}
+	if(m_ReplayVideoRequest)
+		StartInGameDemoVideo();
+#endif
+
+	// Viewer handles archive requests in the live session.
+	if(m_ReplaySceneActive && m_ReplaySceneFromViewer && !DemoPlayer_IsRenderingInGame())
+		GameClient()->UpdateReplayViewer();
+
 	// update editor/gameclient, before input snapping
-	if(m_EditorActive)
+	if(m_ReplaySceneActive)
+	{
+		if(!m_DemoPlayer.IsPlaying())
+			StopInGameDemo();
+		else
+		{
+			const CReplaySceneScope Replay(*this);
+			m_pReplayScene->OnUpdate();
+			if(!DemoPlayer_IsRenderingInGame())
+			{
+				m_DemoPlayer.Update();
+				UpdateDemoIntraTimers();
+			}
+		}
+	}
+	else if(m_EditorActive)
 		m_pEditor->OnUpdate();
 	else
 		GameClient()->OnUpdate();
@@ -2959,22 +3042,11 @@ void CClient::Update()
 		{
 #if defined(CONF_VIDEORECORDER)
 			if(IVideo::Current())
-			{
-				IVideo::Current()->NextVideoFrame();
-				IVideo::Current()->NextAudioFrameTimeline([this](short *pFinalOut, unsigned Frames) {
-					Sound()->Mix(pFinalOut, Frames);
-				});
-			}
+				AdvanceDemoVideoFrame();
 #endif
 
 			m_DemoPlayer.Update();
-
-			// update timers
-			const CDemoPlayer::CPlaybackInfo *pInfo = m_DemoPlayer.Info();
-			m_aCurGameTick[0] = pInfo->m_Info.m_CurrentTick;
-			m_aPrevGameTick[0] = pInfo->m_PreviousTick;
-			m_aGameIntraTick[0] = pInfo->m_IntraTick;
-			m_aGameTickTime[0] = pInfo->m_TickTime;
+			UpdateDemoIntraTimers();
 		}
 		else
 		{
@@ -3755,6 +3827,11 @@ void CClient::Run()
 
 	GameClient()->RenderShutdownMessage();
 	GameClient()->OnShutdown();
+	if(m_pReplayScene)
+	{
+		m_pReplayScene->OnShutdown();
+		m_pReplayScene.reset();
+	}
 	delete m_pEditor;
 
 	// close sockets
@@ -4028,13 +4105,7 @@ void CClient::StartVideo(const char *pFilename, bool WithTimestamp)
 		str_format(aFilename, sizeof(aFilename), "videos/%s.mp4", pFilename);
 	}
 
-	// wait for idle, so there is no data race
-	Graphics()->WaitForIdle();
-	// pause the sound device while creating the video instance
-	Sound()->PauseAudioDevice();
-	new CVideo(Graphics(), Sound(), Storage(), Graphics()->ScreenWidth(), Graphics()->ScreenHeight(), m_LocalStartTime, aFilename);
-	Sound()->UnpauseAudioDevice();
-	if(!IVideo::Current()->Start())
+	if(!StartDemoVideo(aFilename))
 	{
 		log_error("videorecorder", "Failed to start recording to '%s'", aFilename);
 		m_DemoPlayer.Stop("Failed to start video recording. See local console for details.");
@@ -4044,7 +4115,24 @@ void CClient::StartVideo(const char *pFilename, bool WithTimestamp)
 	{
 		IVideo::Current()->Pause(true);
 	}
-	log_info("videorecorder", "Recording to '%s'", aFilename);
+}
+
+bool CClient::StartDemoVideo(const char *pFilename)
+{
+	if(IVideo::Current())
+		return false;
+	// The renderer and sound device must not access the recorder while it is being installed.
+	Graphics()->WaitForIdle();
+	Sound()->PauseAudioDevice();
+	new CVideo(Graphics(), Sound(), Storage(), Graphics()->ScreenWidth(), Graphics()->ScreenHeight(), m_LocalStartTime, pFilename);
+	Sound()->UnpauseAudioDevice();
+	if(!IVideo::Current()->Start())
+	{
+		IVideo::Current()->Stop();
+		return false;
+	}
+	log_info("videorecorder", "Recording to '%s'", pFilename);
+	return true;
 }
 
 void CClient::Con_StopVideo(IConsole::IResult *pResult, void *pUserData)
@@ -4272,13 +4360,154 @@ void CClient::SaveReplay(const int Length, const char *pFilename)
 	}
 }
 
-bool CClient::DemoSlice(const char *pDstPath, CLIENTFUNC_FILTER pfnFilter, void *pUser, CLIENTFUNC_SNAPSHOT pfnSnapshot, void *pSnapshotUser)
+bool CClient::DemoSlice(const char *pDstPath, int StartTick, int EndTick, CLIENTFUNC_FILTER pfnFilter, void *pUser, CLIENTFUNC_SNAPSHOT pfnSnapshot, void *pSnapshotUser)
 {
-	if(m_DemoPlayer.IsPlaying())
+	if(!m_DemoPlayer.IsPlaying())
+		return false;
+	const int SliceBegin = g_Config.m_ClDemoSliceBegin;
+	const int SliceEnd = g_Config.m_ClDemoSliceEnd;
+	const bool Saved = m_DemoEditor.Slice(m_DemoPlayer.Filename(), pDstPath, StartTick, EndTick, pfnFilter, pUser, pfnSnapshot, pSnapshotUser);
+	if(m_ReplaySceneActive)
 	{
-		return m_DemoEditor.Slice(m_DemoPlayer.Filename(), pDstPath, g_Config.m_ClDemoSliceBegin, g_Config.m_ClDemoSliceEnd, pfnFilter, pUser, pfnSnapshot, pSnapshotUser);
+		g_Config.m_ClDemoSliceBegin = SliceBegin;
+		g_Config.m_ClDemoSliceEnd = SliceEnd;
 	}
+	return Saved;
+}
+
+void CClient::StopInGameDemo()
+{
+	if(!m_ReplaySceneActive)
+		return;
+	m_ReplaySceneActive = false;
+	m_ReplaySceneFromViewer = false;
+	m_ReplaySceneCloseRequested = false;
+#if defined(CONF_VIDEORECORDER)
+	m_ReplayVideoRequest.reset();
+	m_ReplayVideoReturn.reset();
+	m_ReplayVideoStopRequested = false;
+#endif
+	m_pReplayScene->EndReplayScene();
+	m_DemoPlayer.Stop();
+}
+
+bool CClient::DemoPlayer_RequestInGameClose()
+{
+	if(!m_ReplaySceneActive)
+		return false;
+#if defined(CONF_VIDEORECORDER)
+	if(m_ReplayVideoReturn)
+	{
+		m_ReplayVideoStopRequested = true;
+		return true;
+	}
+#endif
+	m_ReplaySceneCloseRequested = true;
+	return true;
+}
+
+bool CClient::DemoPlayer_IsRenderingInGame() const
+{
+#if defined(CONF_VIDEORECORDER)
+	return m_ReplayVideoReturn.has_value();
+#else
 	return false;
+#endif
+}
+
+bool CClient::DemoPlayer_CanPlayInGame() const
+{
+	return State() == STATE_ONLINE && !IsSixup();
+}
+
+bool CClient::DemoPlayer_RenderLoadingBackground()
+{
+	if(!m_RenderingReplayScene || m_State != STATE_ONLINE)
+		return false;
+
+	const CReplaySceneScope LiveGame(*this, false);
+	GameClient()->RenderReplayLoadingBackground();
+	return true;
+}
+
+IGameClient *CClient::DemoPlayer_FindInGameScene(const CMapInfo &Info) const
+{
+	const IMap *pMap = m_pReplayScene ? m_pReplayScene->Map() : nullptr;
+	if(!pMap || !pMap->IsLoaded() || !Info.m_Sha256 || pMap->Sha256() != *Info.m_Sha256 || str_comp(pMap->FullName(), Info.m_aName) != 0)
+		return nullptr;
+	return m_pReplayScene.get();
+}
+
+const char *CClient::DemoPlayer_PlayInGame(const char *pFilename, int StorageType, const CDemoPlayer::CFileIndex *pIndex, std::optional<int> StartTick, bool FromViewer)
+{
+	if(!DemoPlayer_CanPlayInGame())
+		return "Experimental playback requires a 0.6 connection";
+	if(m_DemoPlayer.IsPlaying() && !(FromViewer && m_ReplaySceneFromViewer && !DemoPlayer_IsRenderingInGame()))
+		return Localize("Could not open the demo.");
+	StopInGameDemo();
+	return LoadInGameDemo(pFilename, StorageType, pIndex, StartTick, FromViewer);
+}
+
+const char *CClient::LoadInGameDemo(const char *pFilename, int StorageType, const CDemoPlayer::CFileIndex *pIndex, std::optional<int> StartTick, bool FromViewer)
+{
+	if(m_DemoPlayer.Load(Storage(), m_pConsole, pFilename, StorageType, pIndex) != 0)
+		return m_DemoPlayer.ErrorMessage();
+	const CMapInfo &Info = *m_DemoPlayer.GetMapInfo();
+	if(m_DemoPlayer.IsSixup())
+	{
+		m_DemoPlayer.Stop();
+		return "Experimental playback requires a 0.6 demo";
+	}
+	if(!DemoPlayer_FindInGameScene(Info))
+	{
+		auto pReplayMap = CreateMap();
+		if(const char *pError = LoadDemoMap(pReplayMap.get()))
+		{
+			m_DemoPlayer.Stop();
+			return pError;
+		}
+		const CReplaySceneScope Replay(*this);
+		if(!m_pReplayScene)
+			m_pReplayScene = GameClient()->CreateReplayScene();
+		m_pReplayScene->SetReplayMap(std::move(pReplayMap));
+	}
+	m_DemoTime = {};
+	mem_zero(m_aDemoSnapshotData, sizeof(m_aDemoSnapshotData));
+	for(int i = 0; i < NUM_SNAPSHOT_TYPES; ++i)
+		m_apDemoSnapshots[i] = &m_aDemoSnapshotData[i];
+	m_ReplayServerInfo = {};
+	str_copy(m_ReplayServerInfo.m_aMap, Info.m_aName);
+	m_ReplayServerInfo.m_MapCrc = Info.m_Crc;
+	m_ReplayServerInfo.m_MapSize = Info.m_Size;
+	m_DemoPlayer.SetListener(this);
+	bool Started;
+	{
+		const CReplaySceneScope Replay(*this);
+		m_pReplayScene->ResetReplayScene(FromViewer, m_ReplaySceneActive);
+		m_DemoPlayer.Play();
+		Started = m_DemoPlayer.IsPlaying() && (!StartTick || m_DemoPlayer.SetPos(*StartTick));
+	}
+	if(!Started || !m_DemoPlayer.IsPlaying())
+	{
+		if(!m_ReplaySceneActive)
+			m_pReplayScene->EndReplayScene();
+		m_DemoPlayer.Stop();
+		return Localize("Could not open the demo.");
+	}
+	m_ReplaySceneActive = true;
+	m_ReplaySceneFromViewer = FromViewer;
+	m_ReplayStorageType = StorageType;
+	GameClient()->ClearLiveInputForReplay();
+	return nullptr;
+}
+
+const char *CClient::LoadDemoMap(IMap *pReplayMap)
+{
+	const CMapInfo &Info = *m_DemoPlayer.GetMapInfo();
+	const char *pError = LoadMapSearch(Info.m_aName, Info.m_Sha256, Info.m_Crc, pReplayMap);
+	if(pError && m_DemoPlayer.ExtractMap(Storage()))
+		pError = LoadMapSearch(Info.m_aName, Info.m_Sha256, Info.m_Crc, pReplayMap);
+	return pError;
 }
 
 const char *CClient::DemoPlayer_Play(const char *pFilename, int StorageType)
@@ -4305,24 +4534,12 @@ const char *CClient::DemoPlayer_Play(const char *pFilename, int StorageType)
 
 	m_Sixup = m_DemoPlayer.IsSixup();
 
-	// load map
-	const CMapInfo *pMapInfo = m_DemoPlayer.GetMapInfo();
-	const char *pError = LoadMapSearch(pMapInfo->m_aName, pMapInfo->m_Sha256, pMapInfo->m_Crc);
-	if(pError)
+	if(const char *pError = LoadDemoMap())
 	{
-		if(!m_DemoPlayer.ExtractMap(Storage()))
-		{
-			DisconnectWithReason(pError);
-			return pError;
-		}
-
-		pError = LoadMapSearch(pMapInfo->m_aName, pMapInfo->m_Sha256, pMapInfo->m_Crc);
-		if(pError)
-		{
-			DisconnectWithReason(pError);
-			return pError;
-		}
+		DisconnectWithReason(pError);
+		return pError;
 	}
+	const CMapInfo *pMapInfo = m_DemoPlayer.GetMapInfo();
 
 	// setup current server info
 	m_CurrentServerInfo = {};
@@ -4330,23 +4547,13 @@ const char *CClient::DemoPlayer_Play(const char *pFilename, int StorageType)
 	m_CurrentServerInfo.m_MapCrc = pMapInfo->m_Crc;
 	m_CurrentServerInfo.m_MapSize = pMapInfo->m_Size;
 
-	// enter demo playback state
-	SetState(IClient::STATE_DEMOPLAYBACK);
-
-	GameClient()->OnConnected();
-
-	// setup buffers
-	mem_zero(m_aaDemorecSnapshotData, sizeof(m_aaDemorecSnapshotData));
-
+	m_DemoTime = {};
+	mem_zero(m_aDemoSnapshotData, sizeof(m_aDemoSnapshotData));
 	for(int SnapshotType = 0; SnapshotType < NUM_SNAPSHOT_TYPES; SnapshotType++)
-	{
-		m_aapSnapshots[0][SnapshotType] = &m_aDemorecSnapshotHolders[SnapshotType];
-		m_aapSnapshots[0][SnapshotType]->m_pSnap = m_aaDemorecSnapshotData[SnapshotType][0].AsSnapshot();
-		m_aapSnapshots[0][SnapshotType]->m_pAltSnap = m_aaDemorecSnapshotData[SnapshotType][1].AsSnapshot();
-		m_aapSnapshots[0][SnapshotType]->m_SnapSize = 0;
-		m_aapSnapshots[0][SnapshotType]->m_AltSnapSize = 0;
-		m_aapSnapshots[0][SnapshotType]->m_Tick = -1;
-	}
+		m_apDemoSnapshots[SnapshotType] = &m_aDemoSnapshotData[SnapshotType];
+
+	SetState(IClient::STATE_DEMOPLAYBACK);
+	GameClient()->OnConnected();
 
 	m_DemoPlayer.Play();
 	GameClient()->OnEnterGame();
@@ -4355,6 +4562,72 @@ const char *CClient::DemoPlayer_Play(const char *pFilename, int StorageType)
 }
 
 #if defined(CONF_VIDEORECORDER)
+void CClient::AdvanceDemoVideoFrame()
+{
+	IVideo::Current()->NextVideoFrame();
+	IVideo::Current()->NextAudioFrameTimeline([this](short *pFinalOut, unsigned Frames) {
+		Sound()->Mix(pFinalOut, Frames);
+	});
+}
+
+const char *CClient::DemoPlayer_RenderInGame(const char *pCutPath, const char *pVideoPath, int SpeedIndex, bool StartPaused)
+{
+	if(!m_ReplaySceneActive || !m_DemoPlayer.IsPlaying() || IVideo::Current() || m_ReplayVideoRequest || m_ReplayVideoReturn ||
+		!in_range(SpeedIndex, 0, static_cast<int>(std::size(DEMO_SPEEDS)) - 1) || !Storage()->FileExists(pCutPath, IStorage::TYPE_SAVE))
+		return Localize("Could not start video rendering.");
+	// Opening a cut resets the demo UI, so wait until the current render call finishes.
+	m_ReplayVideoRequest.emplace(CReplayVideoRequest{pCutPath, pVideoPath, SpeedIndex, StartPaused});
+	return nullptr;
+}
+
+void CClient::StartInGameDemoVideo()
+{
+	auto Request = std::exchange(m_ReplayVideoRequest, std::nullopt);
+	if(!m_ReplaySceneActive || !m_DemoPlayer.IsPlaying())
+		return;
+
+	const auto &Info = *m_DemoPlayer.Info();
+	m_ReplayVideoReturn.emplace(CReplayVideoReturn{
+		m_DemoPlayer.Filename(), std::move(Request->m_VideoPath), m_ReplayStorageType, m_DemoPlayer.TakeFileIndex(), Info.m_NextTick,
+		m_DemoPlayer.SpeedIndex(), Info.m_Info.m_Speed, Info.m_Info.m_Paused,
+		g_Config.m_ClDemoSliceBegin, g_Config.m_ClDemoSliceEnd});
+	m_DemoPlayer.Stop();
+	Sound()->StopAll();
+	const char *pError = LoadInGameDemo(Request->m_CutPath.c_str(), IStorage::TYPE_SAVE, nullptr, std::nullopt, m_ReplaySceneFromViewer);
+	if(pError || !StartDemoVideo(m_ReplayVideoReturn->m_VideoPath.c_str()))
+	{
+		const std::string Error = pError ? pError : Localize("Could not start video rendering.");
+		RestoreAfterInGameDemoVideo(false);
+		AddWarning(SWarning(Localize("Render demo"), Error.c_str()));
+		return;
+	}
+	m_DemoPlayer.SetSpeedIndex(Request->m_SpeedIndex);
+	if(Request->m_StartPaused)
+		m_DemoPlayer.Pause();
+}
+
+void CClient::RestoreAfterInGameDemoVideo(bool Completed)
+{
+	auto Saved = std::exchange(m_ReplayVideoReturn, std::nullopt);
+	m_ReplayVideoStopRequested = false;
+	m_DemoPlayer.Stop();
+	const auto *pIndex = Saved->m_Index.m_Size >= 0 && !Saved->m_Index.m_vKeyFrames.empty() ? &Saved->m_Index : nullptr;
+	if(const char *pError = LoadInGameDemo(Saved->m_Filename.c_str(), Saved->m_StorageType, pIndex, Saved->m_NextTick, m_ReplaySceneFromViewer))
+	{
+		AddWarning(SWarning(Localize("Error loading demo"), pError));
+		StopInGameDemo();
+		return;
+	}
+	m_DemoPlayer.SetSpeedIndex(Saved->m_SpeedIndex);
+	m_DemoPlayer.SetSpeed(Saved->m_Speed);
+	if(Saved->m_Paused)
+		m_DemoPlayer.Pause();
+	g_Config.m_ClDemoSliceBegin = Saved->m_SliceBegin;
+	g_Config.m_ClDemoSliceEnd = Saved->m_SliceEnd;
+	if(Completed && Storage()->FileExists(Saved->m_VideoPath.c_str(), IStorage::TYPE_SAVE))
+		m_pReplayScene->OnReplayVideoComplete(Saved->m_VideoPath.c_str());
+}
+
 const char *CClient::DemoPlayer_Render(const char *pFilename, int StorageType, const char *pVideoName, int SpeedIndex, bool StartPaused)
 {
 	const char *pError = DemoPlayer_Play(pFilename, StorageType);
@@ -4740,7 +5013,13 @@ void CClient::Notify(const char *pTitle, const char *pMessage)
 void CClient::OnWindowResize()
 {
 	TextRender()->OnPreWindowResize();
+	const CReplaySceneScope LiveGame(*this, false);
 	GameClient()->OnWindowResize();
+	if(m_pReplayScene)
+	{
+		const CReplaySceneScope Replay(*this);
+		m_pReplayScene->OnWindowResize();
+	}
 	m_pEditor->OnWindowResize();
 	TextRender()->OnWindowResize();
 }

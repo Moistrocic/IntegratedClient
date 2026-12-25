@@ -14,3 +14,4 @@ CONFIG_DOMAIN(TCLIENTCHATBINDS, "tclient_chatbinds.cfg", false)
 CONFIG_DOMAIN(TCLIENTWARLIST, "tclient_warlist.cfg", false)
 CONFIG_DOMAIN(RANBI, "settings_ranbi.cfg", true) // ranbi
 CONFIG_DOMAIN(RANBIWEAPONS, "ranbi_weapons_angle.cfg", false) // ranbi
+CONFIG_DOMAIN(DDFILEVIEWER, "ddfile-viewer/settings.cfg", true)

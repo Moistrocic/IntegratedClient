@@ -58,6 +58,7 @@ public:
 	int SnapInput(int *pData);
 	void ClampMousePos();
 	void ResetInput(int Dummy);
+	static void ResetInputActions(CNetObj_PlayerInput &Input);
 	bool CheckNewInput();
 
 	// bestclient

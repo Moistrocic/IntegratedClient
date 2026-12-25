@@ -77,11 +77,16 @@ public:
 	void UnbindAll();
 	const char *Get(int KeyId, int ModifierCombination) const;
 	const char *Get(const CBindSlot &BindSlot) const;
+	CBindSlot GetBindForKeyPress(int Key, int ModifierMask) const;
 	void GetKey(const char *pBindStr, char *pBuf, size_t BufSize) const;
 	static int GetModifierMask(IInput *pInput);
 	static int GetModifierMaskOfKey(int Key);
 	static const char *GetModifierName(int Modifier);
 	void GetKeyBindName(int Key, int ModifierMask, char *pBuf, size_t BufSize) const;
+
+	void SetBindingSource(const CBinds &Source) { m_pBindingSource = &Source; }
+	bool ReleaseKey(int Key, bool Execute);
+	void ClearActiveBinds() { m_vActiveBinds.clear(); }
 
 	void OnConsoleInit() override;
 	bool OnInput(const IInput::CEvent &Event) override;
@@ -92,6 +97,7 @@ public:
 
 private:
 	char *m_aapKeyBindings[KeyModifier::COMBINATION_COUNT][KEY_LAST];
+	const CBinds *m_pBindingSource = nullptr;
 	std::vector<CBindSlot> m_vActiveBinds;
 };
 #endif

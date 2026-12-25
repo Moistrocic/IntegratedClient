@@ -54,6 +54,7 @@
 | Fast Practice 恢复 BC 原始实现（修复开关瞬间误攻击） | 用户 A/B 结论 | `components/bestclient/fast_practice.cpp/.h`、`controls.cpp` | 待实机 | ranbi-porter | `1a7be78` + `85a06fa`；移除自定义诊断/fire guard；verifier PASS（task-42/43） |
 | BC 客户端标识“只接收不发送”用户开关 + ClientVer 中性化 | 用户需求 | `clientindicator/`、`client.cpp/.h`、`gameclient.cpp`、`menus_bestclient.cpp`、`config_variables_bestclient.h` | 待实机 | browser-porter + ui-porter | `38ea0c4`/`2b3a4c3`/`ce844ce`/`c54fa70`；`bc_send_client_identity` 默认 0，关闭时 BC 服务器功能不可用（GUI 警告）；verifier PASS（task-29/42） |
 | 锁定官方服务器列表地图完成名称（ID 查询） | 本项目新功能 | `engine/client/client.cpp/.h`、`menus_ranbi.cpp` | 待实机 | browser-porter + ranbi-porter | `6b2d953`；`rc_lock_finished_name*`，依赖 `br_indicate_finished` |
+| DDFile Viewer：游戏内回放查看器（Esc → Viewer、0.6 游戏内 Demos、Local / DDNet Watch / DDFile 来源） | DDFile Viewer 0.1.37 / BestClient 预览分支 `f6ac1475b` | `src/game/client/components/ddfile_viewer.*`、`components/viewer/official_catalog.*`、`components/menus*.cpp`、`engine/client/client.*`、`engine/http.*` 等 | 待实机 | viewer-porter + lead | 本次集成；保留 IntegratedClient 自动更新、Ranbi、Nameplates Y；独立 verifier（task-134）PASS，等用户实机 |
 
 ## 整合批次
 
@@ -73,8 +74,33 @@
 - **按键管理 / Bind Manager（task-36~50）**：RanbiClient GUI 新增按键管理页；配置/条目、初始化命令、命令循环、每条命令调色、启用开关、拖拽排序、配置新建/删除/重命名、Windows 原生 zip 导入导出；进服/手动 Load 只执行初始化并安装绑定，第一次按键执行命令1；单命令直接 bind，多命令 exec 循环。
 
 - **AI 页增强（task-51~70）**：回复末尾追加内容开关（每条消息）、最多 3 条/每条最大字符、超限反馈 AI 重写、`ranbi/knowledge/required.md` 必读与按需 `.md`、系统提示词 1024 字符/多行持久化、删除最小句长设置。
+- **DDFile Viewer（task-132~134）**：从 `ddfile/ddfile-viewer` 的 BestClient 预览分支（0.1.37，`f6ac1475b`）按文件三方合并集成游戏内回放查看器。保留本地自动更新器、版本与 Ranbi 功能，排除上游预览打包/品牌/DDFile updater 改动；新增 1 个配置域、4 个配置变量，并同步简繁中文文案。
 - 来源分析报告：`_work/ranbi-inventory/report.md`（本地工作区，778 行）。
 - 各批次移植报告：`_work/ranbi/batch*/report.md`（本地工作区）。
+
+## DDFile Viewer 集成说明
+
+### 提供的功能
+
+- **Esc → Viewer**：在 0.6 连接中观看当前地图的玩家录制，无需离开服务器；回放查找当前 tee 或相机位置附近的画面，关闭后回到原服务器会话。
+- **三类回放来源**：Local（本地录制、`demos/auto/viewer`）、DDNet Watch（公共回放）、DDFile（玩家上传回放，需要浏览器授权登录）。可在 **Settings → DDNet → Demo** 中分别关闭 DDNet / DDFile 在线来源。
+- **游戏内回放**：0.6 连接及主菜单的 **Esc → Demos** 使用同一游戏内播放器；支持左右键切换录制、回放内聊天、消息提及提示、free-view 定点与画面导出。
+
+### 来源与适配
+
+- 来源：<https://github.com/ddfile/ddfile-viewer>，BestClient 预览提交 `f6ac1475b256d1842e29725d4d6e8b6c12bea6d6`（DDFile Viewer 0.1.37）；参考上游 `docs/INTEGRATION.md`。
+- 基线与本地导入的 BestClient 3.1.1 相同，逐文件三方合并；9 个与本地功能重叠的文件手工适配，保留 IntegratedClient 自有自动更新器、Ranbi/AI/Bind Manager/FastPractice、Nameplates Y 和更新界面。
+- 排除上游预览打包/品牌改动：不引入 DDFile updater、`bestclient-updater`、`AUTOUPDATE` 开关、README preview 段、版本号或 release workflow 改动。Windows 下按 Viewer 需要链接 `crypt32`（DDFile 登录票据使用 DPAPI 保存）。
+- 新配置位于 `ddfile-viewer/settings.cfg` 配置域：`cl_ddfile_viewer_teamrank`、`cl_ddfile_viewer_source`、`cl_ddfile_viewer_use_ddnet`、`cl_ddfile_viewer_use_ddfile`（后两项默认开启）。
+- 本地验证由独立 verifier 完成：clean build 580/580、388/388 tests、`fix_style.py --dry-run`、`scripts/languages/validate.py`、`scripts/check_config_variables.py` 均 PASS；构建日志与报告保留在 `_work/ddfile-viewer/verify/`（本地工作区）。
+
+### 实机验证要点（尚待用户确认）
+
+1. 启动客户端进入 0.6 服务器，按 Esc 确认工具栏出现 **Viewer**；点击后若该地图有 Local/DDNet/DDFile 录制，应进入游戏内回放。
+2. 回放应尽量定位到当前 tee 或相机附近；按关闭回放应返回原服务器且保持原会话。
+3. 切换 Local / DDNet / DDFile 来源（DDFile 按网页提示确认登录码）；在设置中关闭在线来源后，Local 和 Demos 仍可用。
+4. 0.6 连接与主菜单的 **Esc → Demos** 使用同一播放器，主菜单关闭后回主菜单，游戏内关闭后回原服务器。
+5. 回归检查：自动更新弹窗仍由 IntegratedClient 自有更新器处理；快速练习、AI、按键管理、Nameplates Y 等既有 Ranbi 功能正常。
 
 ## 流程
 

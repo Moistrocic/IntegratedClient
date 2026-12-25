@@ -8,18 +8,29 @@
 - [**TClient**](https://github.com/TaterClient/TClient) — 客户端基础功能
 - [**BestClient**](https://github.com/BestProjectTeam/BestClient) — 本项目底座
 - [**RanbiClient**](https://github.com/Moistrocic/RanbiClient) — 部分功能来源
+- [**DDFile Viewer**](https://github.com/ddfile/ddfile-viewer) — 游戏内回放查看器功能来源
 
 ## 改动/新增功能
 
 ### UI
 
-- 移除 BestClient 自动更新（含主菜单“检查更新”按钮与整条 updater 链路）
+- 自动更新由 IntegratedClient 自有更新器接管：优先从 GitHub 下载，失败时可手动重试或切换到备用服务器；启动时弹出更新提示
 - 移除主菜单左侧 “Try Light / 使用Light” 按钮
 - 启动页右下角显示四行版本：`DDNet` / `TClient` / `BestClient` / `IntegratedClient`
-- 启动页 `IntegratedClient` 版本右侧的 **NEW 徽标**：检测到 GitHub 最新 Release 版本更高时显示；点击打开 GitHub Release 页面（不提供下载/更新安装功能）
+- 启动页 `IntegratedClient` 版本右侧的 **NEW 徽标**：检测到 GitHub 最新 Release 版本更高时显示；点击打开 GitHub Release 页面（更新安装由独立更新弹窗负责）
 - 设置新增 **RanbiClient** 顶级页签（General / Nameplates / Chat & Scoreboard / Notify / Weapons / 按键管理 / AI）
 - 设置新增 **IntegratedClient** 顶级页签，展示项目信息、版本、来源客户端与仓库/整合台账链接
 - BestClient 仅移除自动更新相关按钮
+
+### DDFile Viewer（游戏内回放查看器）
+
+集成 [DDFile Viewer](https://github.com/ddfile/ddfile-viewer) 0.1.37 的 BestClient 预览分支功能：
+
+- 在 0.6 连接中按 `Esc → Viewer` 可观看当前地图的玩家录制回放，无需离开服务器；回放会从当前 tee 或相机位置附近开始，关闭后返回原服务器会话
+- 支持三个回放来源：**Local**（本地录制与 `demos/auto/viewer`）、**DDNet Watch** 公共回放、**DDFile** 玩家上传回放（按网站提示用浏览器授权登录）
+- 回放中左键/右键切换下一条或上一条录制，可在 Free-View 移动相机后从对应位置查看，并支持录制比较、回放内聊天与画面导出
+- 0.6 连接或主菜单中可从 `Esc → Demos` 使用同一游戏内回放播放器；关闭后返回原会话或主菜单
+- 可在 **Settings → DDNet → Demo** 中分别关闭 DDNet / DDFile 在线来源，Local 来源始终可用
 
 ## BestClient
 
@@ -71,4 +82,5 @@ cmake --build build --target everything -j 8
 
 - 开发约定与团队流程：[AGENTS.md](AGENTS.md)
 - 整合台账（功能来源/状态/commit）：[docs/integration.md](docs/integration.md)
+- DDFile Viewer 集成说明：[docs/integration.md](docs/integration.md#ddfile-viewer-集成说明)
 - 本地复刻 GitHub Actions：[scripts/ci-local/README.md](scripts/ci-local/README.md)

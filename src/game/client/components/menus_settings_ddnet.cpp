@@ -28,7 +28,7 @@ void CMenus::RenderSettingsDDNet(CUIRect MainView)
 
 	// demo
 	CUIRect Demo;
-	MainView.HSplitTop(110.0f, &Demo, &MainView);
+	MainView.HSplitTop(150.0f, &Demo, &MainView);
 	Demo.HSplitTop(30.0f, &Label, &Demo);
 	Ui()->DoLabel(&Label, Localize("Demo"), 20.0f, TEXTALIGN_ML);
 	Label.VSplitMid(nullptr, &Label, 20.0f);
@@ -53,9 +53,19 @@ void CMenus::RenderSettingsDDNet(CUIRect MainView)
 		}
 	}
 
-	Left.HSplitTop(20.0f, &Button, &Left);
 	if(g_Config.m_ClReplays)
+	{
+		Left.HSplitTop(20.0f, &Button, &Left);
 		Ui()->DoScrollbarOption(&g_Config.m_ClReplayLength, &g_Config.m_ClReplayLength, &Button, Localize("Default length"), 10, 600, &CUi::ms_LinearScrollbarScale, CUi::SCROLLBAR_OPTION_NOCLAMPVALUE);
+	}
+
+	Left.HSplitTop(20.0f, &Button, &Left);
+	if(DoButton_CheckBox(&g_Config.m_ClDdfileViewerUseDdnet, Localize("Use DDNet archive in Viewer"), g_Config.m_ClDdfileViewerUseDdnet, &Button))
+		g_Config.m_ClDdfileViewerUseDdnet ^= 1;
+
+	Left.HSplitTop(20.0f, &Button, &Left);
+	if(DoButton_CheckBox(&g_Config.m_ClDdfileViewerUseDdfile, Localize("Use DDFile archive in Viewer"), g_Config.m_ClDdfileViewerUseDdfile, &Button))
+		g_Config.m_ClDdfileViewerUseDdfile ^= 1;
 
 	Right.HSplitTop(20.0f, &Button, &Right);
 	if(DoButton_CheckBox(&g_Config.m_ClRaceGhost, Localize("Enable ghost"), g_Config.m_ClRaceGhost, &Button))

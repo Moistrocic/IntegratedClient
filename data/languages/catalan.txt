@@ -1182,6 +1182,12 @@ Could not initialize the given graphics backend, this is probably because you di
 Could not resolve connect address '%s'. See local console for details.
 == 
 
+Could not open the demo.
+== 
+
+Could not start video rendering.
+== 
+
 "%s" is not compatible with pnglite and cannot be loaded by old DDNet versions:
 == 
 
@@ -1295,6 +1301,111 @@ Loading commands…
 Loading maps…
 == 
 
+Rank / TeamRank
+== 
+
+TeamRank
+== 
+
+Rank
+== 
+
+Viewer needs an active map.
+== 
+
+Could not read the demo.
+== 
+
+Viewer supports 0.6 demos.
+== 
+
+The demo is for a different map.
+== 
+
+The demo changed before it could be opened.
+== 
+
+The map version from this demo is unavailable.
+== 
+
+The demo contains no playable frames.
+== 
+
+Could not seek in the demo.
+== 
+
+No local demos for this map.
+== 
+
+These demos require %s access on DDFile.
+== 
+
+The DDFile archive is temporarily unavailable.
+== 
+
+Could not open the browser.
+== 
+
+Sign-in timed out. Try again.
+== 
+
+DDFile has no player demos for this map.
+== 
+
+The DDNet archive is temporarily unavailable.
+== 
+
+DDNet has no public demo for this map.
+== 
+
+The demo is too large.
+== 
+
+Sign in to DDFile to watch player demos.
+== 
+
+Refresh project access in your DDFile account, then sign in again.
+== 
+
+This demo is no longer available.
+== 
+
+The DDNet archive is busy. Try again shortly.
+== 
+
+Could not find your position in the demo.
+== 
+
+Checking demo availability
+== 
+
+Downloading demo
+== 
+
+Unpacking demo
+== 
+
+Finding your position
+== 
+
+Local
+== 
+
+Confirm code %s in your browser
+== 
+
+Sign in
+== 
+
+Retry
+== 
+
+Cancel
+== 
+
+Return
+== 
+
 Position:
 == 
 
@@ -1305,6 +1416,10 @@ Speed:
 == 
 
 Angle:
+== 
+
+[Spectating Camera Mode Icon]
+AUTO
 == 
 
 Multi-View
@@ -1319,10 +1434,6 @@ Following %s
 == 
 
 Skin %s
-== 
-
-[Spectating Camera Mode Icon]
-AUTO
 == 
 
 [Important alert message]
@@ -1364,6 +1475,10 @@ Some map sounds could not be loaded. Check the local console for details.
 == 
 
 Loading menu themes
+== 
+
+[DDFile]
+Viewer
 == 
 
 Changelog
@@ -1457,9 +1572,6 @@ Waiting for local server to stop…
 == 
 
 Waiting for local server to start…
-== 
-
-Cancel
 == 
 
 Error checking player name
@@ -1665,6 +1777,9 @@ Toggle keyboard shortcuts
 Configure demo camera effects
 == 
 
+No recorded camera data
+== 
+
 Toggle auto camera
 == 
 
@@ -1716,6 +1831,9 @@ Render cut to video
 Please use a different filename
 == 
 
+Could not save the demo.
+== 
+
 Exporting tee edits from 0.7 demos is not supported
 == 
 
@@ -1763,9 +1881,6 @@ Open the selected folder
 == 
 
 Play the selected demo
-== 
-
-Are you sure that you want to disconnect and play this demo?
 == 
 
 Are you sure that you want to delete the folder '%s'?
@@ -2682,6 +2797,12 @@ Status
 Aim bind
 == 
 
+Use DDNet archive in Viewer
+== 
+
+Use DDFile archive in Viewer
+== 
+
 Enable ghost
 == 
 
@@ -2885,9 +3006,6 @@ Restart and apply
 == 
 
 Update check or download failed.
-== 
-
-Retry
 == 
 
 Loading race demo files

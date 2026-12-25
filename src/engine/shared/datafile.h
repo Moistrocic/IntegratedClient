@@ -34,6 +34,7 @@ class CDataFileReader
 {
 	class CDatafile *m_pDataFile = nullptr;
 
+	[[nodiscard]] bool Read(const char *pFullName, const char *pPath, IOHANDLE File, int64_t Offset, int64_t FileSize, unsigned Crc, SHA256_DIGEST Sha256);
 	int GetExternalItemType(int InternalType, CUuid *pUuid);
 	int GetInternalItemType(int ExternalType);
 
@@ -43,6 +44,8 @@ public:
 
 	[[nodiscard]] bool Open(const char *pFullName, IStorage *pStorage, const char *pPath, int StorageType);
 	[[nodiscard]] bool Open(IStorage *pStorage, const char *pPath, int StorageType);
+	// Takes ownership of File, positioned at the beginning of an embedded datafile. Skips hashing the datafile.
+	[[nodiscard]] bool OpenMetadata(IOHANDLE File, const char *pPath, unsigned Size);
 	void Close();
 	bool IsOpen() const;
 	IOHANDLE File() const;

@@ -3151,6 +3151,8 @@ if(CLIENT)
     components/countryflags.h
     components/damageind.cpp
     components/damageind.h
+    components/ddfile_viewer.cpp
+    components/ddfile_viewer.h
     components/debughud.cpp
     components/debughud.h
     components/effects.cpp
@@ -3297,6 +3299,8 @@ if(CLIENT)
     components/tooltips.h
     components/touch_controls.cpp
     components/touch_controls.h
+    components/viewer/official_catalog.cpp
+    components/viewer/official_catalog.h
     components/voting.cpp
     components/voting.h
     demo_tee_edit.cpp
@@ -3589,6 +3593,9 @@ if(CLIENT)
   endif()
   if(WIN32)
     target_link_libraries(game-client psapi)
+  endif()
+  if(TARGET_OS STREQUAL "windows")
+    target_link_libraries(game-client crypt32)
   endif()
 
   if(TARGET_OS STREQUAL "ios")

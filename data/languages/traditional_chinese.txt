@@ -2420,9 +2420,6 @@ Moderator alert
 You will be disconnected from the server.
 == 你將從伺服器斷開連線。
 
-Are you sure that you want to disconnect and play this demo?
-== 確定要斷開連線並播放此回放？
-
 Show background quads
 == 顯示背景貼圖
 
@@ -2807,6 +2804,127 @@ Switch to backup server download
 
 Switch to GitHub download
 == 切換到 GitHub 下載
+
+Could not open the demo.
+== 無法開啟回放。
+
+Could not start video rendering.
+== 無法開始影片渲染。
+
+Rank / TeamRank
+== 排名 / 隊伍排名
+
+TeamRank
+== 隊伍排名
+
+Rank
+== 排名
+
+Viewer needs an active map.
+== 檢視器需要已啟用的地圖。
+
+Could not read the demo.
+== 無法讀取回放。
+
+Viewer supports 0.6 demos.
+== 檢視器僅支援 0.6 回放。
+
+The demo is for a different map.
+== 此回放屬於其他地圖。
+
+The demo changed before it could be opened.
+== 回放在開啟前已發生變更。
+
+The map version from this demo is unavailable.
+== 此回放所用的地圖版本無法使用。
+
+The demo contains no playable frames.
+== 此回放不含可播放的影格。
+
+Could not seek in the demo.
+== 無法在回放中跳轉。
+
+No local demos for this map.
+== 此地圖沒有本機回放。
+
+These demos require %s access on DDFile.
+== 這些回放需要 DDFile 上的 %s 存取權限。
+
+The DDFile archive is temporarily unavailable.
+== DDFile 存檔暫時無法使用。
+
+Could not open the browser.
+== 無法開啟瀏覽器。
+
+Sign-in timed out. Try again.
+== 登入逾時，請重試。
+
+DDFile has no player demos for this map.
+== DDFile 上沒有此地圖的玩家回放。
+
+The DDNet archive is temporarily unavailable.
+== DDNet 存檔暫時無法使用。
+
+DDNet has no public demo for this map.
+== DDNet 上沒有此地圖的公開回放。
+
+The demo is too large.
+== 此回放過大。
+
+Sign in to DDFile to watch player demos.
+== 登入 DDFile 以觀看玩家回放。
+
+Refresh project access in your DDFile account, then sign in again.
+== 請在 DDFile 帳戶中重新整理專案存取權限，然後重新登入。
+
+This demo is no longer available.
+== 此回放已無法使用。
+
+The DDNet archive is busy. Try again shortly.
+== DDNet 存檔忙碌中，請稍後再試。
+
+Could not find your position in the demo.
+== 無法在回放中找到你的位置。
+
+Checking demo availability
+== 正在檢查回放可用性
+
+Downloading demo
+== 正在下載回放
+
+Unpacking demo
+== 正在解壓縮回放
+
+Finding your position
+== 正在尋找你的位置
+
+Local
+== 本機
+
+Confirm code %s in your browser
+== 請在瀏覽器中確認代碼 %s
+
+Sign in
+== 登入
+
+Return
+== 返回
+
+[DDFile]
+Viewer
+== 檢視器
+
+No recorded camera data
+== 沒有錄製的鏡頭資料
+
+Could not save the demo.
+== 無法儲存回放。
+
+Use DDNet archive in Viewer
+== 在檢視器中使用 DDNet 存檔
+
+Use DDFile archive in Viewer
+== 在檢視器中使用 DDFile 存檔
 
 BETA
 == 

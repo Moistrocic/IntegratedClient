@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace
@@ -144,10 +145,7 @@ void CHud::OnReset()
 	m_ShowFinishTime = false;
 	m_aPlayerRecord[0] = -1.0f;
 	m_aPlayerRecord[1] = -1.0f;
-	m_aPlayerSpeed[0] = 0;
-	m_aPlayerSpeed[1] = 0;
-	m_aLastPlayerSpeedChange[0] = ESpeedChange::NONE;
-	m_aLastPlayerSpeedChange[1] = ESpeedChange::NONE;
+	m_SpeedChange = {};
 	m_LastSpectatorCountTick = 0;
 	m_FreezeInfoInitialized = false;
 	m_CachedFreezeSkinRevision = 0;
@@ -186,7 +184,7 @@ void CHud::OnInit()
 	Graphics()->QuadContainerUpload(m_HudQuadContainerIndex);
 }
 
-void CHud::RenderGameTimer()
+void CHud::RenderGameTimer(const CNetObj_GameInfo &GameInfo, int Tick, int TickSpeed)
 {
 	// bestclient
 	const bool MusicPlayerOccupiesTimerSlot = g_Config.m_BcMusicPlayer != 0 && !(g_Config.m_ClFocusMode && g_Config.m_ClFocusModeHideSongPlayer);
@@ -196,28 +194,28 @@ void CHud::RenderGameTimer()
 
 	float Half = m_Width / 2.0f;
 
-	if(!(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_SUDDENDEATH))
+	if(!(GameInfo.m_GameStateFlags & GAMESTATEFLAG_SUDDENDEATH))
 	{
 		char aBuf[32];
-		int Time = 0;
-		if(GameClient()->m_Snap.m_pGameInfoObj->m_TimeLimit && (GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer <= 0))
+		int64_t Time = 0;
+		if(GameInfo.m_TimeLimit && (GameInfo.m_WarmupTimer <= 0))
 		{
-			Time = GameClient()->m_Snap.m_pGameInfoObj->m_TimeLimit * 60 - ((Client()->GameTick(g_Config.m_ClDummy) - GameClient()->m_Snap.m_pGameInfoObj->m_RoundStartTick) / Client()->GameTickSpeed());
+			Time = (int64_t)GameInfo.m_TimeLimit * 60 - (((int64_t)Tick - GameInfo.m_RoundStartTick) / TickSpeed);
 
-			if(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_GAMEOVER)
+			if(GameInfo.m_GameStateFlags & GAMESTATEFLAG_GAMEOVER)
 				Time = 0;
 		}
-		else if(GameClient()->m_Snap.m_pGameInfoObj->m_GameStateFlags & GAMESTATEFLAG_RACETIME)
+		else if(GameInfo.m_GameStateFlags & GAMESTATEFLAG_RACETIME)
 		{
 			// The Warmup timer is negative in this case to make sure that incompatible clients will not see a warmup timer
-			Time = (Client()->GameTick(g_Config.m_ClDummy) + GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer) / Client()->GameTickSpeed();
+			Time = ((int64_t)Tick + GameInfo.m_WarmupTimer) / TickSpeed;
 		}
 		else
 		{
-			Time = (Client()->GameTick(g_Config.m_ClDummy) - GameClient()->m_Snap.m_pGameInfoObj->m_RoundStartTick) / Client()->GameTickSpeed();
+			Time = ((int64_t)Tick - GameInfo.m_RoundStartTick) / TickSpeed;
 		}
 
-		str_time((int64_t)Time * 100, ETimeFormat::DAYS, aBuf, sizeof(aBuf));
+		str_time(Time * 100, ETimeFormat::DAYS, aBuf, sizeof(aBuf));
 		float FontSize = 10.0f;
 		static float s_TextWidthM = TextRender()->TextWidth(FontSize, "00:00", -1, -1.0f);
 		static float s_TextWidthH = TextRender()->TextWidth(FontSize, "00:00:00", -1, -1.0f);
@@ -226,7 +224,7 @@ void CHud::RenderGameTimer()
 		static float s_TextWidth000D = TextRender()->TextWidth(FontSize, "000d 00:00:00", -1, -1.0f);
 		float w = Time >= 3600 * 24 * 100 ? s_TextWidth000D : (Time >= 3600 * 24 * 10 ? s_TextWidth00D : (Time >= 3600 * 24 ? s_TextWidth0D : (Time >= 3600 ? s_TextWidthH : s_TextWidthM)));
 		// last 60 sec red, last 10 sec blink
-		if(GameClient()->m_Snap.m_pGameInfoObj->m_TimeLimit && Time <= 60 && (GameClient()->m_Snap.m_pGameInfoObj->m_WarmupTimer <= 0))
+		if(GameInfo.m_TimeLimit && Time <= 60 && (GameInfo.m_WarmupTimer <= 0))
 		{
 			float Alpha = Time <= 10 && (2 * time() / time_freq()) % 2 ? 0.5f : 1.0f;
 			TextRender()->TextColor(1.0f, 0.25f, 0.25f, Alpha);
@@ -726,78 +724,45 @@ void CHud::RenderTeambalanceWarning()
 
 void CHud::RenderCursor()
 {
-	const float Scale = (float)g_Config.m_TcCursorScale / 100.0f;
+	GameClient()->m_AspectRatio.BeginCursorGameAspect();
+	const vec2 Center = GameClient()->m_Camera.m_Center;
+	if(Client()->State() != IClient::STATE_DEMOPLAYBACK && GameClient()->m_Snap.m_pLocalCharacter)
+	{
+		Graphics()->MapScreen(Graphics()->MapScreenToWorld(Center.x, Center.y, 100.0f, 100.0f, 100.0f, 0, 0, Graphics()->ScreenAspect(), 1.0f));
+		const int Weapon = GameClient()->m_aClients[GameClient()->m_Snap.m_LocalClientId].m_Predicted.m_ActiveWeapon;
+		RenderWeaponCursor(std::max(0, Weapon), GameClient()->m_Controls.m_aTargetPos[g_Config.m_ClDummy], 1.0f);
+	}
+	else if((GameClient()->m_Snap.m_SpecInfo.m_Active && GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW) || Client()->State() == IClient::STATE_DEMOPLAYBACK)
+	{
+		RenderSpectatorCursor(GameClient()->m_CursorInfo, Center, GameClient()->m_Camera.m_Zoom, true);
+	}
+	GameClient()->m_AspectRatio.EndCursorGameAspect();
+}
+
+void CHud::RenderSpectatorCursor(const CCursorInfo &Cursor, vec2 Center, float Zoom, bool ShowTrail)
+{
+	if(!g_Config.m_ClSpecCursor || !Cursor.IsAvailable())
+		return;
+
+	const CScreenRect ScreenRect = Graphics()->MapScreenToWorld(Center.x, Center.y, 100.0f, 100.0f, 100.0f, 0, 0, Graphics()->ScreenAspect(), 1.0f);
+	Graphics()->MapScreen(ScreenRect);
+	const vec2 HalfSize = Center - ScreenRect.m_TopLeft;
+	const vec2 ScreenPos = (Cursor.WorldTarget() - Center) / Zoom;
+	const float ClampFactor = std::max({1.0f, absolute(ScreenPos.x / HalfSize.x), absolute(ScreenPos.y / HalfSize.y)});
+	RenderWeaponCursor(std::max(0, Cursor.Weapon() % NUM_WEAPONS), ScreenPos / ClampFactor + Center, ClampFactor == 1.0f ? 1.0f : 0.5f, ShowTrail);
+}
+
+void CHud::RenderWeaponCursor(int Weapon, vec2 Position, float Alpha, bool ShowTrail)
+{
+	const float Scale = g_Config.m_TcCursorScale / 100.0f;
 	if(Scale <= 0.0f)
 		return;
 
-	// bestclient
-	GameClient()->m_AspectRatio.BeginCursorGameAspect();
-	const auto EndCursorGameAspect = [&]() {
-		GameClient()->m_AspectRatio.EndCursorGameAspect();
-	};
-	// bestclient
-
-	int CurWeapon = 0;
-	vec2 TargetPos;
-	float Alpha = 1.0f;
-
-	const vec2 Center = GameClient()->m_Camera.m_Center;
-	CScreenRect ScreenRect = Graphics()->MapScreenToWorld(Center.x, Center.y, 100.0f, 100.0f, 100.0f, 0, 0, Graphics()->ScreenAspect(), 1.0f);
-	Graphics()->MapScreen(ScreenRect);
-
-	if(Client()->State() != IClient::STATE_DEMOPLAYBACK && GameClient()->m_Snap.m_pLocalCharacter)
-	{
-		// Render local cursor
-		CurWeapon = std::max(0, GameClient()->m_aClients[GameClient()->m_Snap.m_LocalClientId].m_Predicted.m_ActiveWeapon);
-		TargetPos = GameClient()->m_Controls.m_aTargetPos[g_Config.m_ClDummy];
-	}
-	else
-	{
-		// Render spec cursor
-		if(!g_Config.m_ClSpecCursor || !GameClient()->m_CursorInfo.IsAvailable())
-		{
-			// bestclient
-			EndCursorGameAspect();
-			// bestclient
-			return;
-		}
-
-		bool RenderSpecCursor = (GameClient()->m_Snap.m_SpecInfo.m_Active && GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW) || Client()->State() == IClient::STATE_DEMOPLAYBACK;
-
-		if(!RenderSpecCursor)
-		{
-			// bestclient
-			EndCursorGameAspect();
-			// bestclient
-			return;
-		}
-
-		// Calculate factor to keep cursor on screen
-		const vec2 HalfSize = Center - ScreenRect.m_TopLeft;
-		const vec2 ScreenPos = (GameClient()->m_CursorInfo.WorldTarget() - Center) / GameClient()->m_Camera.m_Zoom;
-		const float ClampFactor = std::max({
-			1.0f,
-			absolute(ScreenPos.x / HalfSize.x),
-			absolute(ScreenPos.y / HalfSize.y),
-		});
-
-		CurWeapon = std::max(0, GameClient()->m_CursorInfo.Weapon() % NUM_WEAPONS);
-		TargetPos = ScreenPos / ClampFactor + Center;
-		if(ClampFactor != 1.0f)
-			Alpha /= 2.0f;
-	}
-
-	// bestclient
-	GameClient()->m_CursorTrail.Render(TargetPos, Scale, Alpha, CurWeapon, m_HudQuadContainerIndex, m_aCursorOffset);
-	// bestclient
-
+	if(ShowTrail)
+		GameClient()->m_CursorTrail.Render(Position, Scale, Alpha, Weapon, m_HudQuadContainerIndex, m_aCursorOffset);
 	Graphics()->SetColor(1.0f, 1.0f, 1.0f, Alpha);
-	Graphics()->TextureSet(GameClient()->m_GameSkin.m_aSpriteWeaponCursors[CurWeapon]);
-	Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_aCursorOffset[CurWeapon], TargetPos.x, TargetPos.y, Scale, Scale);
-
-	// bestclient
-	EndCursorGameAspect();
-	// bestclient
+	Graphics()->TextureSet(GameClient()->m_GameSkin.m_aSpriteWeaponCursors[Weapon]);
+	Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_aCursorOffset[Weapon], Position.x, Position.y, Scale, Scale);
 }
 
 void CHud::PrepareAmmoHealthAndArmorQuads()
@@ -872,10 +837,10 @@ void CHud::PrepareAmmoHealthAndArmorQuads()
 	Graphics()->QuadContainerAddQuads(m_HudQuadContainerIndex, Array, 10);
 }
 
-void CHud::RenderAmmoHealthAndArmor(const CNetObj_Character *pCharacter)
+float CHud::RenderAmmoHealthAndArmor(const CNetObj_Character *pCharacter)
 {
 	if(!pCharacter)
-		return;
+		return 0.0f;
 
 	bool IsSixupGameSkin = GameClient()->m_GameSkin.IsSixup();
 	int QuadOffsetSixup = (IsSixupGameSkin ? 10 : 0);
@@ -925,6 +890,7 @@ void CHud::RenderAmmoHealthAndArmor(const CNetObj_Character *pCharacter)
 		Graphics()->TextureSet(GameClient()->m_GameSkin.m_SpriteArmorEmpty);
 		Graphics()->RenderQuadContainer(m_HudQuadContainerIndex, m_ArmorOffset + QuadOffsetSixup + DisplayArmor, 10 - DisplayArmor);
 	}
+	return 5.0f + (GameClient()->m_GameInfo.m_HudHealthArmor ? 24.0f : 0.0f) + (GameClient()->m_GameInfo.m_HudAmmo ? 12.0f : 0.0f);
 }
 
 void CHud::PreparePlayerStateQuads()
@@ -986,58 +952,66 @@ void CHud::PreparePlayerStateQuads()
 	m_Team0ModeOffset = Graphics()->QuadContainerAddSprite(m_HudQuadContainerIndex, 0.f, 0.f, 12.f, 12.f);
 }
 
-void CHud::RenderPlayerState(const int ClientId)
+float CHud::RenderPlayerState(int ClientId)
 {
-	Graphics()->SetColor(1.f, 1.f, 1.f, 1.f);
+	const auto &ClientData = GameClient()->m_aClients[ClientId];
+	return RenderPlayerState(ClientData.m_RenderCur, GameClient()->m_Snap.m_aCharacters[ClientId].m_ExtendedData, ClientData.m_Predicted,
+		GameClient()->m_GameInfo, *Collision(), Client()->GameTick(g_Config.m_ClDummy), Client()->GameTickSpeed());
+}
 
-	// pCharacter contains the predicted character for local players or the last snap for players who are spectated
-	CCharacterCore *pCharacter = &GameClient()->m_aClients[ClientId].m_Predicted;
-	CNetObj_Character *pPlayer = &GameClient()->m_aClients[ClientId].m_RenderCur;
+float CHud::RenderPlayerState(const CNetObj_Character &Player, const CNetObj_DDNetCharacter &Extended, const CCharacterCore &Character,
+	const CGameInfo &Mode, const CCollision &MapCollision, int Tick, int TickSpeed)
+{
+	if(!g_Config.m_ClShowhudDDRace || !Mode.m_HudDDRace)
+		return 0.0f;
+	const bool HasDisplayInfo = Extended.m_JumpedTotal != -1;
+	Graphics()->SetColor(1.f, 1.f, 1.f, 1.f);
+	const int InventoryOffset = ((Mode.m_HudHealthArmor && g_Config.m_ClShowhudHealthAmmo ? 24 : 0) +
+				     (Mode.m_HudAmmo && g_Config.m_ClShowhudHealthAmmo ? 12 : 0));
 	int TotalJumpsToDisplay = 0;
 	if(g_Config.m_ClShowhudJumpsIndicator)
 	{
 		int AvailableJumpsToDisplay;
-		if(GameClient()->m_Snap.m_aCharacters[ClientId].m_HasExtendedDisplayInfo)
+		if(HasDisplayInfo)
 		{
-			const bool Grounded = Collision()->IsOnGround(vec2(pPlayer->m_X, pPlayer->m_Y), CCharacterCore::PhysicalSize());
-			int UsedJumps = pCharacter->m_JumpedTotal;
-			if(pCharacter->m_Jumps > 1)
+			const bool Grounded = MapCollision.IsOnGround(vec2(Player.m_X, Player.m_Y), CCharacterCore::PhysicalSize());
+			int UsedJumps = Character.m_JumpedTotal;
+			if(Character.m_Jumps > 1)
 			{
 				UsedJumps += !Grounded;
 			}
-			else if(pCharacter->m_Jumps == 1)
+			else if(Character.m_Jumps == 1)
 			{
 				// If the player has only one jump, each jump is the last one
-				UsedJumps = pPlayer->m_Jumped & 2;
+				UsedJumps = Player.m_Jumped & 2;
 			}
-			else if(pCharacter->m_Jumps == -1)
+			else if(Character.m_Jumps == -1)
 			{
 				// The player has only one ground jump
 				UsedJumps = !Grounded;
 			}
 
-			if(pCharacter->m_EndlessJump && UsedJumps >= absolute(pCharacter->m_Jumps))
+			if(Character.m_EndlessJump && UsedJumps >= absolute(Character.m_Jumps))
 			{
-				UsedJumps = absolute(pCharacter->m_Jumps) - 1;
+				UsedJumps = absolute(Character.m_Jumps) - 1;
 			}
 
-			int UnusedJumps = absolute(pCharacter->m_Jumps) - UsedJumps;
-			if(!(pPlayer->m_Jumped & 2) && UnusedJumps <= 0)
+			int UnusedJumps = absolute(Character.m_Jumps) - UsedJumps;
+			if(!(Player.m_Jumped & 2) && UnusedJumps <= 0)
 			{
 				// In some edge cases when the player just got another number of jumps, UnusedJumps is not correct
 				UnusedJumps = 1;
 			}
-			TotalJumpsToDisplay = std::clamp(absolute(pCharacter->m_Jumps), 0, 10);
+			TotalJumpsToDisplay = std::clamp(absolute(Character.m_Jumps), 0, 10);
 			AvailableJumpsToDisplay = std::clamp(UnusedJumps, 0, TotalJumpsToDisplay);
 		}
 		else
 		{
-			TotalJumpsToDisplay = AvailableJumpsToDisplay = absolute(GameClient()->m_Snap.m_aCharacters[ClientId].m_ExtendedData.m_Jumps);
+			TotalJumpsToDisplay = AvailableJumpsToDisplay = std::clamp(absolute(Extended.m_Jumps), 0, 10);
 		}
 
 		// render available and used jumps
-		int JumpsOffsetY = ((GameClient()->m_GameInfo.m_HudHealthArmor && g_Config.m_ClShowhudHealthAmmo ? 24 : 0) +
-				    (GameClient()->m_GameInfo.m_HudAmmo && g_Config.m_ClShowhudHealthAmmo ? 12 : 0));
+		const int JumpsOffsetY = InventoryOffset;
 		if(JumpsOffsetY > 0)
 		{
 			Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudAirjump);
@@ -1055,8 +1029,7 @@ void CHud::RenderPlayerState(const int ClientId)
 	}
 
 	float x = 5 + 12;
-	float y = (5 + 12 + (GameClient()->m_GameInfo.m_HudHealthArmor && g_Config.m_ClShowhudHealthAmmo ? 24 : 0) +
-		   (GameClient()->m_GameInfo.m_HudAmmo && g_Config.m_ClShowhudHealthAmmo ? 12 : 0));
+	float y = 5 + 12 + InventoryOffset;
 
 	// render weapons
 	{
@@ -1065,14 +1038,14 @@ void CHud::RenderPlayerState(const int ClientId)
 		bool InitialOffsetAdded = false;
 		for(int Weapon = 0; Weapon < NUM_WEAPONS; ++Weapon)
 		{
-			if(!pCharacter->m_aWeapons[Weapon].m_Got)
+			if(!Character.m_aWeapons[Weapon].m_Got)
 				continue;
 			if(!InitialOffsetAdded)
 			{
 				x += aWeaponInitialOffset[Weapon];
 				InitialOffsetAdded = true;
 			}
-			if(pPlayer->m_Weapon != Weapon)
+			if(Player.m_Weapon != Weapon)
 				Graphics()->SetColor(1.0f, 1.0f, 1.0f, 0.4f);
 			Graphics()->QuadsSetRotation(pi * 7 / 4);
 			Graphics()->TextureSet(GameClient()->m_GameSkin.m_aSpritePickupWeapons[Weapon]);
@@ -1081,11 +1054,11 @@ void CHud::RenderPlayerState(const int ClientId)
 			Graphics()->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
 			x += aWeaponWidth[Weapon];
 		}
-		if(pCharacter->m_aWeapons[WEAPON_NINJA].m_Got)
+		if(Character.m_aWeapons[WEAPON_NINJA].m_Got)
 		{
-			const int Max = g_pData->m_Weapons.m_Ninja.m_Duration * Client()->GameTickSpeed() / 1000;
-			float NinjaProgress = std::clamp(pCharacter->m_Ninja.m_ActivationTick + g_pData->m_Weapons.m_Ninja.m_Duration * Client()->GameTickSpeed() / 1000 - Client()->GameTick(g_Config.m_ClDummy), 0, Max) / (float)Max;
-			if(NinjaProgress > 0.0f && GameClient()->m_Snap.m_aCharacters[ClientId].m_HasExtendedDisplayInfo)
+			const int Max = g_pData->m_Weapons.m_Ninja.m_Duration * TickSpeed / 1000;
+			const float NinjaProgress = std::clamp<int64_t>((int64_t)Character.m_Ninja.m_ActivationTick + Max - Tick, 0, Max) / (float)Max;
+			if(NinjaProgress > 0.0f && HasDisplayInfo)
 			{
 				RenderNinjaBarPos(x, y - 12, 6.f, 24.f, NinjaProgress);
 			}
@@ -1100,42 +1073,42 @@ void CHud::RenderPlayerState(const int ClientId)
 		y += 12;
 	}
 	bool HasCapabilities = false;
-	if(pCharacter->m_EndlessJump)
+	if(Character.m_EndlessJump)
 	{
 		HasCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudEndlessJump);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_EndlessJumpOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_EndlessHook)
+	if(Character.m_EndlessHook)
 	{
 		HasCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudEndlessHook);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_EndlessHookOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_Jetpack)
+	if(Character.m_Jetpack)
 	{
 		HasCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudJetpack);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_JetpackOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_HasTelegunGun && pCharacter->m_aWeapons[WEAPON_GUN].m_Got)
+	if(Character.m_HasTelegunGun && Character.m_aWeapons[WEAPON_GUN].m_Got)
 	{
 		HasCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudTeleportGun);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_TeleportGunOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_HasTelegunGrenade && pCharacter->m_aWeapons[WEAPON_GRENADE].m_Got)
+	if(Character.m_HasTelegunGrenade && Character.m_aWeapons[WEAPON_GRENADE].m_Got)
 	{
 		HasCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudTeleportGrenade);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_TeleportGrenadeOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_HasTelegunLaser && pCharacter->m_aWeapons[WEAPON_LASER].m_Got)
+	if(Character.m_HasTelegunLaser && Character.m_aWeapons[WEAPON_LASER].m_Got)
 	{
 		HasCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudTeleportLaser);
@@ -1149,56 +1122,56 @@ void CHud::RenderPlayerState(const int ClientId)
 		y += 12;
 	}
 	bool HasProhibitedCapabilities = false;
-	if(pCharacter->m_Solo)
+	if(Character.m_Solo)
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudSolo);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_SoloOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_CollisionDisabled)
+	if(Character.m_CollisionDisabled)
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudCollisionDisabled);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_CollisionDisabledOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_HookHitDisabled)
+	if(Character.m_HookHitDisabled)
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudHookHitDisabled);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_HookHitDisabledOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_HammerHitDisabled)
+	if(Character.m_HammerHitDisabled)
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudHammerHitDisabled);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_HammerHitDisabledOffset, x, y);
 		x += 12;
 	}
-	if((pCharacter->m_GrenadeHitDisabled && pCharacter->m_HasTelegunGun && pCharacter->m_aWeapons[WEAPON_GUN].m_Got))
+	if((Character.m_GrenadeHitDisabled && Character.m_HasTelegunGun && Character.m_aWeapons[WEAPON_GUN].m_Got))
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudGunHitDisabled);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_LaserHitDisabledOffset, x, y);
 		x += 12;
 	}
-	if((pCharacter->m_ShotgunHitDisabled && pCharacter->m_aWeapons[WEAPON_SHOTGUN].m_Got))
+	if((Character.m_ShotgunHitDisabled && Character.m_aWeapons[WEAPON_SHOTGUN].m_Got))
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudShotgunHitDisabled);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_ShotgunHitDisabledOffset, x, y);
 		x += 12;
 	}
-	if((pCharacter->m_GrenadeHitDisabled && pCharacter->m_aWeapons[WEAPON_GRENADE].m_Got))
+	if((Character.m_GrenadeHitDisabled && Character.m_aWeapons[WEAPON_GRENADE].m_Got))
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudGrenadeHitDisabled);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_GrenadeHitDisabledOffset, x, y);
 		x += 12;
 	}
-	if((pCharacter->m_LaserHitDisabled && pCharacter->m_aWeapons[WEAPON_LASER].m_Got))
+	if((Character.m_LaserHitDisabled && Character.m_aWeapons[WEAPON_LASER].m_Got))
 	{
 		HasProhibitedCapabilities = true;
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudLaserHitDisabled);
@@ -1211,35 +1184,36 @@ void CHud::RenderPlayerState(const int ClientId)
 	{
 		y += 12;
 	}
-	if(GameClient()->m_Snap.m_aCharacters[ClientId].m_HasExtendedDisplayInfo && GameClient()->m_Snap.m_aCharacters[ClientId].m_ExtendedData.m_Flags & CHARACTERFLAG_LOCK_MODE)
+	if(HasDisplayInfo && Extended.m_Flags & CHARACTERFLAG_LOCK_MODE)
 	{
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudLockMode);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_LockModeOffset, x, y);
 		x += 12;
 	}
-	if(GameClient()->m_Snap.m_aCharacters[ClientId].m_HasExtendedDisplayInfo && GameClient()->m_Snap.m_aCharacters[ClientId].m_ExtendedData.m_Flags & CHARACTERFLAG_PRACTICE_MODE)
+	if(HasDisplayInfo && Extended.m_Flags & CHARACTERFLAG_PRACTICE_MODE)
 	{
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudPracticeMode);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_PracticeModeOffset, x, y);
 		x += 12;
 	}
-	if(GameClient()->m_Snap.m_aCharacters[ClientId].m_HasExtendedDisplayInfo && GameClient()->m_Snap.m_aCharacters[ClientId].m_ExtendedData.m_Flags & CHARACTERFLAG_TEAM0_MODE)
+	if(HasDisplayInfo && Extended.m_Flags & CHARACTERFLAG_TEAM0_MODE)
 	{
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudTeam0Mode);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_Team0ModeOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_DeepFrozen)
+	if(Character.m_DeepFrozen)
 	{
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudDeepFrozen);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_DeepFrozenOffset, x, y);
 		x += 12;
 	}
-	if(pCharacter->m_LiveFrozen)
+	if(Character.m_LiveFrozen)
 	{
 		Graphics()->TextureSet(GameClient()->m_HudSkin.m_SpriteHudLiveFrozen);
 		Graphics()->RenderQuadContainerAsSprite(m_HudQuadContainerIndex, m_LiveFrozenOffset, x, y);
 	}
+	return y + 12.0f;
 }
 
 void CHud::RenderNinjaBarPos(const float x, float y, const float Width, const float Height, float Progress, const float Alpha)
@@ -1680,37 +1654,44 @@ CHud::CMovementInformation CHud::GetMovementInformation(int ClientId, int Conn) 
 		const CNetObj_Character *pCurChar = &GameClient()->m_Snap.m_aCharacters[ClientId].m_Cur;
 		const float IntraTick = Client()->IntraGameTick(Conn);
 
-		// To make the player position relative to blocks we need to divide by the block size
-		Out.m_Pos = mix(vec2(pPrevChar->m_X, pPrevChar->m_Y), vec2(pCurChar->m_X, pCurChar->m_Y), IntraTick) / 32.0f;
-
-		const vec2 Vel = mix(vec2(pPrevChar->m_VelX, pPrevChar->m_VelY), vec2(pCurChar->m_VelX, pCurChar->m_VelY), IntraTick);
-
-		float VelspeedX = Vel.x / 256.0f * Client()->GameTickSpeed();
-		if(Vel.x >= -1.0f && Vel.x <= 1.0f)
-		{
-			VelspeedX = 0.0f;
-		}
-		float VelspeedY = Vel.y / 256.0f * Client()->GameTickSpeed();
-		if(Vel.y >= -128.0f && Vel.y <= 128.0f)
-		{
-			VelspeedY = 0.0f;
-		}
-		// We show the speed in Blocks per Second (Bps) and therefore have to divide by the block size
-		Out.m_Speed.x = VelspeedX / 32.0f;
-		float VelspeedLength = length(vec2(Vel.x, Vel.y) / 256.0f) * Client()->GameTickSpeed();
-		// Todo: Use Velramp tuning of each individual player
-		// Since these tuning parameters are almost never changed, the default values are sufficient in most cases
-		float Ramp = VelocityRamp(VelspeedLength, GameClient()->m_aTuning[Conn].m_VelrampStart, GameClient()->m_aTuning[Conn].m_VelrampRange, GameClient()->m_aTuning[Conn].m_VelrampCurvature);
-		Out.m_Speed.x *= Ramp;
-		Out.m_Speed.y = VelspeedY / 32.0f;
-
-		float Angle = GameClient()->m_Players.GetPlayerTargetAngle(pPrevChar, pCurChar, ClientId, IntraTick);
-		if(Angle < 0.0f)
-		{
-			Angle += 2.0f * pi;
-		}
-		Out.m_Angle = Angle * 180.0f / pi;
+		return CalculateMovementInformation(*pPrevChar, *pCurChar, IntraTick,
+			GameClient()->m_Players.GetPlayerTargetAngle(pPrevChar, pCurChar, ClientId, IntraTick), Client()->GameTickSpeed(), GameClient()->m_aTuning[Conn]);
 	}
+	return Out;
+}
+
+CHud::CMovementInformation CHud::CalculateMovementInformation(const CNetObj_Character &Previous, const CNetObj_Character &Current, float IntraTick, float Angle, int TickSpeed, const CTuningParams &Tuning)
+{
+	CMovementInformation Out;
+	// To make the player position relative to blocks we need to divide by the block size
+	Out.m_Pos = mix(vec2(Previous.m_X, Previous.m_Y), vec2(Current.m_X, Current.m_Y), IntraTick) / 32.0f;
+
+	const vec2 Vel = mix(vec2(Previous.m_VelX, Previous.m_VelY), vec2(Current.m_VelX, Current.m_VelY), IntraTick);
+
+	float VelspeedX = Vel.x / 256.0f * TickSpeed;
+	if(Vel.x >= -1.0f && Vel.x <= 1.0f)
+	{
+		VelspeedX = 0.0f;
+	}
+	float VelspeedY = Vel.y / 256.0f * TickSpeed;
+	if(Vel.y >= -128.0f && Vel.y <= 128.0f)
+	{
+		VelspeedY = 0.0f;
+	}
+	// We show the speed in Blocks per Second (Bps) and therefore have to divide by the block size
+	Out.m_Speed.x = VelspeedX / 32.0f;
+	float VelspeedLength = length(vec2(Vel.x, Vel.y) / 256.0f) * TickSpeed;
+	// Todo: Use Velramp tuning of each individual player
+	// Since these tuning parameters are almost never changed, the default values are sufficient in most cases
+	float Ramp = VelocityRamp(VelspeedLength, Tuning.m_VelrampStart, Tuning.m_VelrampRange, Tuning.m_VelrampCurvature);
+	Out.m_Speed.x *= Ramp;
+	Out.m_Speed.y = VelspeedY / 32.0f;
+
+	if(Angle < 0.0f)
+	{
+		Angle += 2.0f * pi;
+	}
+	Out.m_Angle = Angle * 180.0f / pi;
 	return Out;
 }
 
@@ -1750,11 +1731,6 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 	const CUIRect Rect = GetMovementInformationRect(ForcePreview);
 	if(Rect.w <= 0.0f || Rect.h <= 0.0f)
 		return;
-	const auto Layout = HudLayout::Get(HudLayout::MODULE_MOVEMENT_INFO, m_Width, m_Height);
-	const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
-	const float ModuleAlpha = HudLayout::AlphaFactor(HudLayout::MODULE_MOVEMENT_INFO);
-	// bestclient
-
 	const int ClientId = GameClient()->m_Snap.m_SpecInfo.m_Active ? GameClient()->m_Snap.m_SpecInfo.m_SpectatorId : GameClient()->m_Snap.m_LocalClientId;
 	const bool PosOnly = !ForcePreview && (ClientId == SPEC_FREEVIEW || (ClientId >= 0 && ClientId < MAX_CLIENTS && GameClient()->m_aClients[ClientId].m_SpecCharPresent));
 	// bestclient
@@ -1764,21 +1740,6 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 	{
 		return;
 	}
-	const float LineSpacer = 1.0f * Scale;
-	const float Fontsize = 6.0f * Scale;
-	const float LineHeight = MOVEMENT_INFORMATION_LINE_HEIGHT * Scale;
-
-	// bestclient
-	const int Corners = HudLayout::BackgroundCorners(IGraphics::CORNER_ALL, Rect.x, Rect.y, Rect.w, Rect.h, m_Width, m_Height);
-	if(Layout.m_BackgroundEnabled)
-		Graphics()->DrawRect(Rect.x, Rect.y, Rect.w, Rect.h, color_cast<ColorRGBA>(ColorHSLA(Layout.m_BackgroundColor, true)).WithMultipliedAlpha(ModuleAlpha), Corners, 5.0f * Scale);
-	else
-		Graphics()->DrawRect(Rect.x, Rect.y, Rect.w, Rect.h, ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f * ModuleAlpha), Corners, 5.0f * Scale);
-	float y = Rect.y + LineSpacer * 2.0f;
-	const float StartX = Rect.x;
-	const float RightX = Rect.x + Rect.w - 2.0f * Scale;
-	(void)StartX;
-	// bestclient
 
 	bool HasDummyInfo = false;
 	CMovementInformation DummyInfo{};
@@ -1818,10 +1779,6 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 			HasDummyInfo = true;
 		}
 	}
-
-	const bool ShowDummyPos = HasDummyInfo && g_Config.m_ClShowhudPlayerPosition && g_Config.m_TcShowhudDummyPosition;
-	const bool ShowDummySpeed = HasDummyInfo && !PosOnly && g_Config.m_ClShowhudPlayerSpeed && g_Config.m_TcShowhudDummySpeed;
-	const bool ShowDummyAngle = HasDummyInfo && !PosOnly && g_Config.m_ClShowhudPlayerAngle && g_Config.m_TcShowhudDummyAngle;
 
 	CMovementInformation Info;
 	if(ForcePreview && (ClientId < 0 || ClientId >= MAX_CLIENTS))
@@ -1865,13 +1822,53 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 			DummyInfo = GetPracticeMovementInformation(*pPartnerChar->Core());
 	}
 
+	int Checkpoint = -1;
+	if(ShowCheckpoint)
+	{
+		Checkpoint = HudExtras::GetCheckpointId(GameClient());
+		if(ForcePreview && Checkpoint < 0)
+			Checkpoint = 1;
+	}
+	RenderMovementInformation(Info, PosOnly, m_SpeedChange, Rect, Client()->GameTick(g_Config.m_ClDummy),
+		HasDummyInfo ? &DummyInfo : nullptr, ShowCheckpoint ? std::optional<int>(Checkpoint) : std::nullopt);
+}
+
+void CHud::RenderMovementInformation(const CMovementInformation &Info, bool PosOnly, const CSpeedChange &SpeedChange, const CUIRect &Rect, int Tick,
+	const CMovementInformation *pDummyInfo, std::optional<int> Checkpoint)
+{
+	if(Rect.w <= 0.0f || Rect.h <= 0.0f)
+		return;
+	const auto Layout = HudLayout::Get(HudLayout::MODULE_MOVEMENT_INFO, m_Width, m_Height);
+	const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
+	const float ModuleAlpha = HudLayout::AlphaFactor(HudLayout::MODULE_MOVEMENT_INFO);
+	// bestclient
+
+	const float LineSpacer = 1.0f * Scale;
+	const float Fontsize = 6.0f * Scale;
+	const float LineHeight = MOVEMENT_INFORMATION_LINE_HEIGHT * Scale;
+
+	// bestclient
+	const int Corners = HudLayout::BackgroundCorners(IGraphics::CORNER_ALL, Rect.x, Rect.y, Rect.w, Rect.h, m_Width, m_Height);
+	if(Layout.m_BackgroundEnabled)
+		Graphics()->DrawRect(Rect.x, Rect.y, Rect.w, Rect.h, color_cast<ColorRGBA>(ColorHSLA(Layout.m_BackgroundColor, true)).WithMultipliedAlpha(ModuleAlpha), Corners, 5.0f * Scale);
+	else
+		Graphics()->DrawRect(Rect.x, Rect.y, Rect.w, Rect.h, ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f * ModuleAlpha), Corners, 5.0f * Scale);
+	float y = Rect.y + LineSpacer * 2.0f;
+	const float StartX = Rect.x;
+	const float RightX = Rect.x + Rect.w - 2.0f * Scale;
+	(void)StartX;
+	// bestclient
+
+	const bool ShowDummyPos = pDummyInfo && g_Config.m_ClShowhudPlayerPosition && g_Config.m_TcShowhudDummyPosition;
+	const bool ShowDummySpeed = pDummyInfo && !PosOnly && g_Config.m_ClShowhudPlayerSpeed && g_Config.m_TcShowhudDummySpeed;
+	const bool ShowDummyAngle = pDummyInfo && !PosOnly && g_Config.m_ClShowhudPlayerAngle && g_Config.m_TcShowhudDummyAngle;
+
 	const float LeftX = Rect.x + 2.0f * Scale;
 
-	const int CurTick = Client()->GameTick(g_Config.m_ClDummy);
 	// Update movement info numbers every 2 ticks (~25 Hz) to reduce FreeType recreation overhead
-	const bool UpdateMoveContainers = (m_LastMovementInfoTick == -1 || CurTick - m_LastMovementInfoTick >= 2 || CurTick < m_LastMovementInfoTick);
+	const bool UpdateMoveContainers = (Tick < 0 || m_LastMovementInfoTick == -1 || Tick - m_LastMovementInfoTick >= 2 || Tick < m_LastMovementInfoTick);
 	if(UpdateMoveContainers)
-		m_LastMovementInfoTick = CurTick;
+		m_LastMovementInfoTick = Tick;
 
 	if(g_Config.m_ClShowhudPlayerPosition)
 	{
@@ -1882,7 +1879,7 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 		UpdateMovementInformationTextContainer(m_aPlayerPositionContainers[0], Fontsize, Info.m_Pos.x, m_aPlayerPrevPosition[0], UpdateMoveContainers);
 
 		ColorRGBA TextColor = TextRender()->DefaultTextColor();
-		if(ShowDummyPos && fabsf(Info.m_Pos.x - DummyInfo.m_Pos.x) < 0.01f)
+		if(ShowDummyPos && fabsf(Info.m_Pos.x - pDummyInfo->m_Pos.x) < 0.01f)
 			TextColor = ColorRGBA(0.2f, 1.0f, 0.2f, 1.0f);
 
 		RenderMovementInformationTextContainer(m_aPlayerPositionContainers[0], TextColor, RightX, y);
@@ -1898,10 +1895,10 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 			char aBuf[32];
 
 			TextRender()->Text(LeftX, y, Fontsize, "DX:", -1.0f);
-			str_format(aBuf, sizeof(aBuf), "%.2f", DummyInfo.m_Pos.x);
+			str_format(aBuf, sizeof(aBuf), "%.2f", pDummyInfo->m_Pos.x);
 
 			ColorRGBA DummyTextColor = TextRender()->DefaultTextColor();
-			if(fabsf(Info.m_Pos.x - DummyInfo.m_Pos.x) < 0.01f)
+			if(fabsf(Info.m_Pos.x - pDummyInfo->m_Pos.x) < 0.01f)
 				DummyTextColor = ColorRGBA(0.2f, 1.0f, 0.2f, 1.0f);
 
 			TextRender()->TextColor(DummyTextColor);
@@ -1910,7 +1907,7 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 			y += LineHeight;
 
 			TextRender()->Text(LeftX, y, Fontsize, "DY:", -1.0f);
-			str_format(aBuf, sizeof(aBuf), "%.2f", DummyInfo.m_Pos.y);
+			str_format(aBuf, sizeof(aBuf), "%.2f", pDummyInfo->m_Pos.y);
 			TextRender()->Text(RightX - TextRender()->TextWidth(Fontsize, aBuf), y, Fontsize, aBuf, -1.0f);
 			y += LineHeight;
 		}
@@ -1918,19 +1915,17 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 
 	// bestclient
 	auto RenderCheckpoint = [&]() {
-		if(!ShowCheckpoint)
+		if(!Checkpoint)
 			return;
-		const int LiveCheckpoint = HudExtras::GetCheckpointId(GameClient());
-		const int Checkpoint = (ForcePreview && LiveCheckpoint < 0) ? 1 : LiveCheckpoint;
 		TextRender()->Text(LeftX, y, Fontsize, Localize("Checkpoint:"), -1.0f);
-		if(Checkpoint < 0)
+		if(*Checkpoint < 0)
 		{
 			TextRender()->Text(RightX - TextRender()->TextWidth(Fontsize, "No Info", -1, -1.0f), y, Fontsize, "No Info", -1.0f);
 		}
 		else
 		{
 			char aBuf[32];
-			str_format(aBuf, sizeof(aBuf), "%d", Checkpoint);
+			str_format(aBuf, sizeof(aBuf), "%d", *Checkpoint);
 			TextRender()->Text(RightX - TextRender()->TextWidth(Fontsize, aBuf), y, Fontsize, aBuf, -1.0f);
 		}
 		y += LineHeight;
@@ -1954,9 +1949,9 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 		for(int i = 0; i < 2; i++)
 		{
 			ColorRGBA Color(1.0f, 1.0f, 1.0f, 1.0f);
-			if(m_aLastPlayerSpeedChange[i] == ESpeedChange::INCREASE)
+			if(SpeedChange.m_aChange[i] == CSpeedChange::EChange::INCREASE)
 				Color = ColorRGBA(0.0f, 1.0f, 0.0f, 1.0f);
-			if(m_aLastPlayerSpeedChange[i] == ESpeedChange::DECREASE)
+			if(SpeedChange.m_aChange[i] == CSpeedChange::EChange::DECREASE)
 				Color = ColorRGBA(1.0f, 0.5f, 0.5f, 1.0f);
 			TextRender()->Text(LeftX, y, Fontsize, aaCoordinates[i], -1.0f);
 			UpdateMovementInformationTextContainer(m_aPlayerSpeedTextContainers[i], Fontsize, i == 0 ? Info.m_Speed.x : Info.m_Speed.y, m_aPlayerPrevSpeed[i], UpdateMoveContainers);
@@ -1969,12 +1964,12 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 			char aBuf[32];
 
 			TextRender()->Text(LeftX, y, Fontsize, "DX:", -1.0f);
-			str_format(aBuf, sizeof(aBuf), "%.2f", DummyInfo.m_Speed.x);
+			str_format(aBuf, sizeof(aBuf), "%.2f", pDummyInfo->m_Speed.x);
 			TextRender()->Text(RightX - TextRender()->TextWidth(Fontsize, aBuf), y, Fontsize, aBuf, -1.0f);
 			y += LineHeight;
 
 			TextRender()->Text(LeftX, y, Fontsize, "DY:", -1.0f);
-			str_format(aBuf, sizeof(aBuf), "%.2f", DummyInfo.m_Speed.y);
+			str_format(aBuf, sizeof(aBuf), "%.2f", pDummyInfo->m_Speed.y);
 			TextRender()->Text(RightX - TextRender()->TextWidth(Fontsize, aBuf), y, Fontsize, aBuf, -1.0f);
 			y += LineHeight;
 		}
@@ -1996,7 +1991,7 @@ void CHud::RenderMovementInformation(bool ForcePreview)
 			char aBuf[32];
 
 			TextRender()->Text(LeftX, y, Fontsize, "DA:", -1.0f);
-			str_format(aBuf, sizeof(aBuf), "%.2f", DummyInfo.m_Angle);
+			str_format(aBuf, sizeof(aBuf), "%.2f", pDummyInfo->m_Angle);
 			TextRender()->Text(RightX - TextRender()->TextWidth(Fontsize, aBuf), y, Fontsize, aBuf, -1.0f);
 			y += LineHeight;
 		}
@@ -2012,41 +2007,9 @@ void CHud::RenderSpectatorHud()
 	if(!g_Config.m_ClShowhudSpectator)
 		return;
 
-	// TClient
-	float AdjustedHeight = m_Height - (g_Config.m_TcStatusBar ? g_Config.m_TcStatusBarHeight : 0.0f);
-	// ranbi: the spectator skin suffix needs the wider box the source client uses for it
-	const float HudBoxWidth = g_Config.m_RcShowSpectatorSkin ? 280.0f : 180.0f;
-	// draw the box
-	Graphics()->DrawRect(m_Width - HudBoxWidth, AdjustedHeight - 15.0f, HudBoxWidth, 15.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f), IGraphics::CORNER_TL, 5.0f);
-
-	// draw the text
-	char aBuf[128];
-	if(GameClient()->m_MultiViewActivated)
-	{
-		str_copy(aBuf, Localize("Multi-View"));
-	}
-	else if(GameClient()->m_Snap.m_SpecInfo.m_SpectatorId != SPEC_FREEVIEW)
-	{
-		const auto &Player = GameClient()->m_aClients[GameClient()->m_Snap.m_SpecInfo.m_SpectatorId];
-		if(g_Config.m_ClShowIds)
-			str_format(aBuf, sizeof(aBuf), Localize("Following %d: %s", "Spectating"), Player.ClientId(), Player.m_aName);
-		else
-			str_format(aBuf, sizeof(aBuf), Localize("Following %s", "Spectating"), Player.m_aName);
-
-		// ranbi: m_RcShowSpectatorSkin (distinct from BestClient's spectator name list)
-		if(g_Config.m_RcShowSpectatorSkin)
-		{
-			char aSkin[128];
-			str_format(aSkin, sizeof(aSkin), Localize("Skin %s"), Player.m_aSkinName);
-			str_append(aBuf, " | ", sizeof(aBuf));
-			str_append(aBuf, aSkin, sizeof(aBuf));
-		}
-	}
-	else
-	{
-		str_copy(aBuf, Localize("Free-View"));
-	}
-	TextRender()->Text(m_Width - HudBoxWidth + 6.0f, AdjustedHeight - 15.0f + (15.f - 8.f) / 2.f, 8.0f, aBuf, -1.0f);
+	const int Id = GameClient()->m_MultiViewActivated ? CSpectator::MULTI_VIEW : GameClient()->m_Snap.m_SpecInfo.m_SpectatorId;
+	const char *pName = in_range(Id, 0, MAX_CLIENTS - 1) ? GameClient()->m_aClients[Id].m_aName : nullptr;
+	RenderSpectatorHud(Id, pName);
 
 	// draw the camera info
 	if(Client()->State() != IClient::STATE_DEMOPLAYBACK && GameClient()->m_Camera.SpectatingPlayer() && GameClient()->m_Camera.CanUseAutoSpecCamera() && g_Config.m_ClSpecAutoSync)
@@ -2158,15 +2121,55 @@ bool CHud::CheckTileFreeze(int Layer, int Index) const
 	return false;
 }
 
-void CHud::RenderLocalTime(bool ForcePreview)
+void CHud::RenderSpectatorHud(int SpectatorId, const char *pName)
+{
+	if(!g_Config.m_ClShowhudSpectator || SpectatorId == SPEC_FOLLOW)
+		return;
+
+	const float AdjustedHeight = m_Height - (g_Config.m_TcStatusBar ? g_Config.m_TcStatusBarHeight : 0.0f);
+	// ranbi: the spectator skin suffix needs the wider box the source client uses for it
+	const float HudBoxWidth = g_Config.m_RcShowSpectatorSkin ? 280.0f : 180.0f;
+	// draw the box
+	Graphics()->DrawRect(m_Width - HudBoxWidth, AdjustedHeight - 15.0f, HudBoxWidth, 15.0f, ColorRGBA(0.0f, 0.0f, 0.0f, 0.4f), IGraphics::CORNER_TL, 5.0f);
+
+	// draw the text
+	char aBuf[128];
+	if(SpectatorId == CSpectator::MULTI_VIEW)
+	{
+		str_copy(aBuf, Localize("Multi-View"));
+	}
+	else if(pName)
+	{
+		if(g_Config.m_ClShowIds)
+			str_format(aBuf, sizeof(aBuf), Localize("Following %d: %s", "Spectating"), SpectatorId, pName);
+		else
+			str_format(aBuf, sizeof(aBuf), Localize("Following %s", "Spectating"), pName);
+
+		// ranbi: m_RcShowSpectatorSkin (distinct from BestClient's spectator name list)
+		if(g_Config.m_RcShowSpectatorSkin && in_range(SpectatorId, 0, MAX_CLIENTS - 1))
+		{
+			char aSkin[128];
+			str_format(aSkin, sizeof(aSkin), Localize("Skin %s"), GameClient()->m_aClients[SpectatorId].m_aSkinName);
+			str_append(aBuf, " | ", sizeof(aBuf));
+			str_append(aBuf, aSkin, sizeof(aBuf));
+		}
+	}
+	else
+	{
+		str_copy(aBuf, Localize("Free-View"));
+	}
+	TextRender()->Text(m_Width - HudBoxWidth + 6.0f, AdjustedHeight - 15.0f + (15.f - 8.f) / 2.f, 8.0f, aBuf, -1.0f);
+}
+
+void CHud::RenderLocalTime(bool ForcePreview, std::optional<bool> ScoreboardActive)
 {
 	// bestclient
 	if(!HudLayout::IsEnabled(HudLayout::MODULE_LOCAL_TIME))
 		return;
-	if(!ForcePreview && !g_Config.m_ClShowLocalTimeAlways && !GameClient()->m_Scoreboard.IsActive())
+	if(!ForcePreview && !g_Config.m_ClShowLocalTimeAlways && !(ScoreboardActive ? *ScoreboardActive : GameClient()->m_Scoreboard.IsActive()))
 		return;
 
-	const CUIRect Rect = GetLocalTimeRect(ForcePreview);
+	const CUIRect Rect = GetLocalTimeRect(ForcePreview, ScoreboardActive);
 	if(Rect.w <= 0.0f || Rect.h <= 0.0f)
 		return;
 
@@ -2186,11 +2189,11 @@ void CHud::RenderLocalTime(bool ForcePreview)
 }
 
 // bestclient
-CUIRect CHud::GetLocalTimeRect(bool ForcePreview) const
+CUIRect CHud::GetLocalTimeRect(bool ForcePreview, std::optional<bool> ScoreboardActive) const
 {
 	if(!HudLayout::IsEnabled(HudLayout::MODULE_LOCAL_TIME))
 		return {0.0f, 0.0f, 0.0f, 0.0f};
-	if(!ForcePreview && !g_Config.m_ClShowLocalTimeAlways && !GameClient()->m_Scoreboard.IsActive())
+	if(!ForcePreview && !g_Config.m_ClShowLocalTimeAlways && !(ScoreboardActive ? *ScoreboardActive : GameClient()->m_Scoreboard.IsActive()))
 		return {0.0f, 0.0f, 0.0f, 0.0f};
 
 	const auto Layout = HudLayout::Get(HudLayout::MODULE_LOCAL_TIME, m_Width, m_Height);
@@ -2220,23 +2223,27 @@ CUIRect CHud::GetMovementInformationRect(bool ForcePreview) const
 	if(!ForcePreview && !g_Config.m_ClShowhudPlayerPosition && (PosOnly || (!g_Config.m_ClShowhudPlayerSpeed && !g_Config.m_ClShowhudPlayerAngle)) && !ShowCheckpoint)
 		return {0.0f, 0.0f, 0.0f, 0.0f};
 
+	float Height = GetMovementInformationBoxHeight();
+	if(ForcePreview && Height <= 0.0f)
+		Height = 3.0f * MOVEMENT_INFORMATION_LINE_HEIGHT + 2.0f;
+	return LayoutMovementInformation(Height, GetScoreHudRect(false).h, ForcePreview);
+}
+
+CUIRect CHud::LayoutMovementInformation(float Height, float ScoreHeight, bool ForcePreview) const
+{
+	if(Height <= 0.0f)
+		return {0.0f, 0.0f, 0.0f, 0.0f};
+
 	const auto Layout = HudLayout::Get(HudLayout::MODULE_MOVEMENT_INFO, m_Width, m_Height);
 	const float Scale = std::clamp(Layout.m_Scale / 100.0f, 0.25f, 3.0f);
 	const float BoxWidth = 62.0f * Scale;
-	float BoxHeight = GetMovementInformationBoxHeight() * Scale;
-	if(ForcePreview && BoxHeight <= 0.0f)
-		BoxHeight = (3.0f * MOVEMENT_INFORMATION_LINE_HEIGHT + 2.0f) * Scale;
-
-	if(BoxHeight <= 0.0f)
-		return {0.0f, 0.0f, 0.0f, 0.0f};
+	const float BoxHeight = Height * Scale;
 
 	HudLayout::SModuleRect RawRect;
 	if(!HudLayout::HasPositionOverride(HudLayout::MODULE_MOVEMENT_INFO))
 	{
 		RawRect = {m_Width - BoxWidth, 285.0f - BoxHeight - 4.0f * Scale, BoxWidth, BoxHeight, 5.0f * Scale};
-		const CUIRect ScoreRect = GetScoreHudRect(false);
-		if(ScoreRect.h > 0.0f)
-			RawRect.m_Y -= ScoreRect.h;
+		RawRect.m_Y -= ScoreHeight;
 	}
 	else
 	{
@@ -2510,31 +2517,97 @@ void CHud::OnNewSnapshot()
 	const CNetObj_Character *pPrevChar = &GameClient()->m_Snap.m_aCharacters[ClientId].m_Prev;
 	const CNetObj_Character *pCurChar = &GameClient()->m_Snap.m_aCharacters[ClientId].m_Cur;
 	const float IntraTick = Client()->IntraGameTick(g_Config.m_ClDummy);
-	ivec2 Vel = mix(ivec2(pPrevChar->m_VelX, pPrevChar->m_VelY), ivec2(pCurChar->m_VelX, pCurChar->m_VelY), IntraTick);
-
 	CCharacter *pChar = GameClient()->m_PredictedWorld.GetCharacterById(ClientId);
-	if(pChar && pChar->IsGrounded())
-		Vel.y = 0;
+	m_SpeedChange.Update(*pPrevChar, *pCurChar, IntraTick, pChar && pChar->IsGrounded());
+}
 
-	int aVels[2] = {Vel.x, Vel.y};
+void CHud::CSpeedChange::Update(const CNetObj_Character &Previous, const CNetObj_Character &Current, float IntraTick, bool Grounded)
+{
+	// Preserve the integer interpolation used by the HUD, even for large recorded velocities.
+	const int64_t Intra = std::isfinite(IntraTick) ? (int64_t)std::clamp((double)IntraTick, (double)std::numeric_limits<int>::min() + 1, (double)std::numeric_limits<int>::max()) : 0;
+	const auto Velocity = mix(vector2_base<int64_t>(Previous.m_VelX, Previous.m_VelY), vector2_base<int64_t>(Current.m_VelX, Current.m_VelY), Intra);
+	const int64_t aVels[2] = {Velocity.x, Grounded ? 0 : Velocity.y};
 
 	for(int i = 0; i < 2; i++)
 	{
-		int AbsVel = abs(aVels[i]);
-		if(AbsVel > m_aPlayerSpeed[i])
+		const int64_t AbsVel = std::abs(aVels[i]);
+		if(AbsVel > m_aSpeed[i])
 		{
-			m_aLastPlayerSpeedChange[i] = ESpeedChange::INCREASE;
+			m_aChange[i] = EChange::INCREASE;
 		}
-		if(AbsVel < m_aPlayerSpeed[i])
+		if(AbsVel < m_aSpeed[i])
 		{
-			m_aLastPlayerSpeedChange[i] = ESpeedChange::DECREASE;
+			m_aChange[i] = EChange::DECREASE;
 		}
 		if(AbsVel < 2)
 		{
-			m_aLastPlayerSpeedChange[i] = ESpeedChange::NONE;
+			m_aChange[i] = EChange::NONE;
 		}
-		m_aPlayerSpeed[i] = AbsVel;
+		m_aSpeed[i] = AbsVel;
 	}
+}
+
+bool CHud::ShowHud() const
+{
+#if defined(CONF_VIDEORECORDER)
+	if(IVideo::Current())
+		return g_Config.m_ClVideoShowhud;
+#endif
+	return g_Config.m_ClShowhud;
+}
+
+void CHud::MapHudScreen()
+{
+	m_Width = 300.0f * Graphics()->ScreenAspect();
+	m_Height = 300.0f;
+	Graphics()->MapScreenToSize(m_Width, m_Height);
+}
+
+float CHud::RenderReplay(const CNetObj_GameInfo &GameInfo, int Tick, const CMovementInformation &Movement, bool PositionOnly, const CSpeedChange &SpeedChange, bool ScoreboardActive,
+	const CReplayHud &ReplayHud, const CGameInfo &Mode, const CCollision &MapCollision)
+{
+	if(!ShowHud() || (g_Config.m_ClFocusMode && g_Config.m_ClFocusModeHideHud))
+		return 0.0f;
+
+	MapHudScreen();
+	float PlayerStateBottom = 0.0f;
+	if(ReplayHud.m_pCharacter && ReplayHud.m_pExtended && Mode.m_HudDDRace && g_Config.m_ClShowhudDDRace)
+	{
+		CCharacterCore Core{};
+		Core.ReadDDNet(ReplayHud.m_pExtended);
+		PlayerStateBottom = RenderPlayerState(*ReplayHud.m_pCharacter, *ReplayHud.m_pExtended, Core, Mode, MapCollision, Tick, SERVER_TICK_SPEED);
+	}
+	if(g_Config.m_ClShowhudTimer)
+		RenderGameTimer(GameInfo, Tick, SERVER_TICK_SPEED);
+	if(HudLayout::IsEnabled(HudLayout::MODULE_MOVEMENT_INFO))
+	{
+		const bool ShowPosition = g_Config.m_ClShowhudPlayerPosition;
+		const bool ShowSpeed = !PositionOnly && g_Config.m_ClShowhudPlayerSpeed;
+		const bool ShowAngle = !PositionOnly && g_Config.m_ClShowhudPlayerAngle;
+		const float Height = MOVEMENT_INFORMATION_LINE_HEIGHT * (3.0f * (ShowPosition + ShowSpeed) + ShowAngle);
+		const CUIRect Rect = LayoutMovementInformation(Height > 0.0f ? Height + 2.0f : 0.0f, g_Config.m_ClShowhudScore ? 56.0f : 0.0f, false);
+		RenderMovementInformation(Movement, PositionOnly, SpeedChange, Rect, -1);
+	}
+	RenderSpectatorHud(ReplayHud.m_SpectatorId, ReplayHud.m_pSpectatorName);
+	RenderLocalTime(false, ScoreboardActive);
+	return PlayerStateBottom / m_Height;
+}
+
+void CHud::RenderReplayMentions(float PlayerStateBottom)
+{
+	const int Mentions = GameClient()->ReplayMentions();
+	if(Mentions == 0)
+		return;
+
+	const CScreenRect SavedScreen = Graphics()->GetScreen();
+	Ui()->MapScreen();
+	CUIRect Label;
+	const CUIRect &Screen = *Ui()->Screen();
+	Screen.HSplitTop(PlayerStateBottom * Screen.h + 8.0f, nullptr, &Label);
+	Label.HSplitTop(14.0f, &Label, nullptr);
+	Label.VMargin(12.0f, &Label);
+	Ui()->DoLabelMentions(Label, Mentions, TEXTALIGN_ML);
+	Graphics()->MapScreen(SavedScreen);
 }
 
 void CHud::OnRender()
@@ -2558,11 +2631,8 @@ void CHud::OnRender()
 	const bool HudEditorActive = GameClient()->m_HudEditor.IsActive();
 	// bestclient
 
-#if defined(CONF_VIDEORECORDER)
-	if((IVideo::Current() && g_Config.m_ClVideoShowhud) || (!IVideo::Current() && g_Config.m_ClShowhud))
-#else
-	if(g_Config.m_ClShowhud)
-#endif
+	float PlayerStateBottom = 0.0f;
+	if(ShowHud())
 	{
 		// bestclient
 		const bool FocusModeActive = g_Config.m_ClFocusMode;
@@ -2580,11 +2650,11 @@ void CHud::OnRender()
 		{
 			if(g_Config.m_ClShowhudHealthAmmo)
 			{
-				RenderAmmoHealthAndArmor(GameClient()->m_Snap.m_pLocalCharacter);
+				PlayerStateBottom = RenderAmmoHealthAndArmor(GameClient()->m_Snap.m_pLocalCharacter);
 			}
 			if(GameClient()->m_Snap.m_aCharacters[GameClient()->m_Snap.m_LocalClientId].m_HasExtendedData && g_Config.m_ClShowhudDDRace && GameClient()->m_GameInfo.m_HudDDRace)
 			{
-				RenderPlayerState(GameClient()->m_Snap.m_LocalClientId);
+				PlayerStateBottom = std::max(PlayerStateBottom, RenderPlayerState(GameClient()->m_Snap.m_LocalClientId));
 			}
 			// bestclient
 			if(!HudEditorActive && !(FocusModeActive && HideUIInFocusMode))
@@ -2599,7 +2669,7 @@ void CHud::OnRender()
 			int SpectatorId = GameClient()->m_Snap.m_SpecInfo.m_SpectatorId;
 			if(SpectatorId != SPEC_FREEVIEW && g_Config.m_ClShowhudHealthAmmo)
 			{
-				RenderAmmoHealthAndArmor(&GameClient()->m_Snap.m_aCharacters[SpectatorId].m_Cur);
+				PlayerStateBottom = RenderAmmoHealthAndArmor(&GameClient()->m_Snap.m_aCharacters[SpectatorId].m_Cur);
 			}
 			if(SpectatorId != SPEC_FREEVIEW &&
 				GameClient()->m_Snap.m_aCharacters[SpectatorId].m_HasExtendedData &&
@@ -2607,7 +2677,7 @@ void CHud::OnRender()
 				(!GameClient()->m_MultiViewActivated || GameClient()->m_MultiViewShowHud) &&
 				GameClient()->m_GameInfo.m_HudDDRace)
 			{
-				RenderPlayerState(SpectatorId);
+				PlayerStateBottom = std::max(PlayerStateBottom, RenderPlayerState(SpectatorId));
 			}
 			// bestclient
 			if(!HudEditorActive)
@@ -2617,7 +2687,7 @@ void CHud::OnRender()
 		}
 
 		if(g_Config.m_ClShowhudTimer)
-			RenderGameTimer();
+			RenderGameTimer(*GameClient()->m_Snap.m_pGameInfoObj, Client()->GameTick(g_Config.m_ClDummy), Client()->GameTickSpeed());
 		RenderPauseNotification();
 		RenderSuddenDeath();
 		// bestclient
@@ -2646,7 +2716,10 @@ void CHud::OnRender()
 		GameClient()->m_VoiceChat.RenderHudTalkingIndicator(m_Width, m_Height);
 		// bestclient
 		if(g_Config.m_ClShowRecord)
+		{
 			RenderRecord();
+			PlayerStateBottom = std::max(PlayerStateBottom, 88.0f);
+		}
 	}
 	// bestclient
 	GameClient()->m_BestClient.RenderSpecMovedNotify();
@@ -2654,6 +2727,8 @@ void CHud::OnRender()
 	// bestclient
 	// ranbi: m_RcShowEnableSkipThreeTiles
 	RenderSkipThreeTiles();
+	if(Client()->DemoPlayer_IsInGame() && !Client()->DemoPlayer_IsRenderingInGame())
+		RenderReplayMentions(PlayerStateBottom / m_Height);
 	RenderCursor();
 }
 

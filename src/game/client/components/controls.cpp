@@ -44,17 +44,22 @@ void CControls::OnReset()
 	m_LastSendTime = 0;
 }
 
+void CControls::ResetInputActions(CNetObj_PlayerInput &Input)
+{
+	Input.m_Direction = 0;
+	// simulate releasing the fire button
+	if((Input.m_Fire & 1) != 0)
+		Input.m_Fire++;
+	Input.m_Fire &= INPUT_STATE_MASK;
+	Input.m_Jump = 0;
+}
+
 void CControls::ResetInput(int Dummy)
 {
 	// bestclient
 	m_aInputDebounce[Dummy] = {};
 	// bestclient
-	m_aLastData[Dummy].m_Direction = 0;
-	// simulate releasing the fire button
-	if((m_aLastData[Dummy].m_Fire & 1) != 0)
-		m_aLastData[Dummy].m_Fire++;
-	m_aLastData[Dummy].m_Fire &= INPUT_STATE_MASK;
-	m_aLastData[Dummy].m_Jump = 0;
+	ResetInputActions(m_aLastData[Dummy]);
 	m_aInputData[Dummy] = m_aLastData[Dummy];
 
 	m_aInputDirectionLeft[Dummy] = 0;
@@ -314,7 +319,7 @@ int CControls::SnapInput(int *pData)
 	// update player state
 	if(GameClient()->m_Chat.IsActive())
 		m_aInputData[g_Config.m_ClDummy].m_PlayerFlags = PLAYERFLAG_CHATTING;
-	else if(GameClient()->m_Menus.IsActive())
+	else if(GameClient()->m_Menus.IsActive() || GameClient()->m_DDFileViewer.Active() || Client()->DemoPlayer_IsInGame())
 		m_aInputData[g_Config.m_ClDummy].m_PlayerFlags = PLAYERFLAG_IN_MENU;
 	else
 		m_aInputData[g_Config.m_ClDummy].m_PlayerFlags = PLAYERFLAG_PLAYING;
