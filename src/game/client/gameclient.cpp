@@ -416,7 +416,9 @@ std::unique_ptr<IGameClient> CGameClient::CreateReplayScene()
 	pReplay->m_HudSkin = m_HudSkin;
 	pReplay->m_ExtrasSkin = m_ExtrasSkin;
 	pReplay->InitComponents();
-	const CComponent *apReplayComponents[] = {&pReplay->m_Skins, &pReplay->m_Skins7, &pReplay->m_CountryFlags, &pReplay->m_MapImages, &pReplay->m_Effects,
+	// ranbi: keep the render proxy whitelisted (first in m_vpAll) so deferred callbacks
+	// queued by replay components are cleared at the start of every replay frame.
+	const CComponent *apReplayComponents[] = {&pReplay->m_RenderProxy, &pReplay->m_Skins, &pReplay->m_Skins7, &pReplay->m_CountryFlags, &pReplay->m_MapImages, &pReplay->m_Effects,
 		&pReplay->m_Binds, &pReplay->m_Binds.m_SpecialBinds, &pReplay->m_Controls, &pReplay->m_Camera, &pReplay->m_Sounds, &pReplay->m_Particles,
 		&pReplay->m_Background, &pReplay->m_MapLayersBackground, &pReplay->m_Particles.m_RenderTrail, &pReplay->m_Items, &pReplay->m_Players,
 		&pReplay->m_MapLayersForeground, &pReplay->m_Particles.m_RenderExplosions, &pReplay->m_NamePlates,
